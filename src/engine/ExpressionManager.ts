@@ -1,0 +1,333 @@
+import type { GazeDirection, SocioBehaviorState, SocioExpression } from '../../shared/types.ts';
+
+export interface EyeMorphState {
+  rx: number;         // Base half-width (~44 in 466x466 space)
+  ry: number;         // Base half-height (~58 in 466x466 space, taller than circle)
+  squishY: number;    // 0.04 (closed) -> 1.0 (neutral) -> 1.24 (wide surprised)
+  scaleX: number;     // 0.9 -> 1.12
+  topPinch: number;   // -0.1 (extra round) -> 0.45 (angled/compressed upper edge)
+  bottomLift: number; // 0 -> 0.45 (warm upward cheek lift)
+  tiltDeg: number;    // -25..25 rotation of whole organic eye form
+  offsetX: number;    // -20..20 lateral eye shift (conveys gaze without pupils)
+  offsetY: number;    // -16..16 vertical eye shift
+  arcBlend: number;   // 0 (filled organic eye) -> 1 (curved white happy arc ^)
+  closedLine: number; // 0 (open) -> 1 (calm closed sleeping line)
+}
+
+export interface MouthMorphState {
+  width: number;      // 44..150
+  curve: number;      // -28 (frown) -> 0 (flat) -> +34 (smile)
+  asymmetry: number;  // -18..18 vertical delta between left and right corners
+  tiltDeg: number;    // -10..10 overall tilt
+  offsetX: number;    // -12..12
+  offsetY: number;    // -10..14
+  openness: number;   // 0 (single sleek curve) -> 1 (open mouth)
+  roundness: number;  // 0 (wide mouth/laugh) -> 1 (round O mouth)
+}
+
+export interface FaceMorphPose {
+  leftEye: EyeMorphState;
+  rightEye: EyeMorphState;
+  mouth: MouthMorphState;
+}
+
+export interface ExpressionMeta {
+  id: SocioExpression;
+  label: string;
+  pose: FaceMorphPose;
+}
+
+const DEFAULT_EYE: EyeMorphState = {
+  rx: 43,
+  ry: 58,
+  squishY: 1,
+  scaleX: 1,
+  topPinch: 0,
+  bottomLift: 0,
+  tiltDeg: 0,
+  offsetX: 0,
+  offsetY: 0,
+  arcBlend: 0,
+  closedLine: 0,
+};
+
+const DEFAULT_MOUTH: MouthMorphState = {
+  width: 94,
+  curve: 17,
+  asymmetry: 0,
+  tiltDeg: 0,
+  offsetX: 0,
+  offsetY: 0,
+  openness: 0,
+  roundness: 0,
+};
+
+function eye(patch: Partial<EyeMorphState> = {}): EyeMorphState {
+  return { ...DEFAULT_EYE, ...patch };
+}
+
+function mouth(patch: Partial<MouthMorphState> = {}): MouthMorphState {
+  return { ...DEFAULT_MOUTH, ...patch };
+}
+
+export const CORE_V6_EXPRESSIONS: SocioExpression[] = [
+  'normal',
+  'vacilon',
+  'juicio',
+  'riendo',
+  'sorprendido',
+  'durmiendo',
+  'pensando',
+  'enfadado',
+  'empatico',
+  'escuchando',
+];
+
+export const ALL_SOCIO_EXPRESSIONS: SocioExpression[] = [
+  ...CORE_V6_EXPRESSIONS,
+  'guinando',
+  'celebrando',
+  'desconfiado',
+];
+
+export const EXPRESSION_PRESETS: Record<SocioExpression, ExpressionMeta> = {
+  // 1. NORMAL: Dos ojos blancos grandes orgánicos y sonrisa sencilla curvada hacia arriba
+  normal: {
+    id: 'normal',
+    label: 'Normal',
+    pose: {
+      leftEye: eye(),
+      rightEye: eye(),
+      mouth: mouth({ width: 94, curve: 17 }),
+    },
+  },
+
+  // 2. VACILÓN: Un ojo más estrecho y sonrisa ladeada
+  vacilon: {
+    id: 'vacilon',
+    label: 'Vacilón',
+    pose: {
+      leftEye: eye({ squishY: 0.62, scaleX: 1.05, topPinch: 0.14, bottomLift: 0.18, tiltDeg: 4, offsetX: -5, offsetY: 2 }),
+      rightEye: eye({ squishY: 0.96, tiltDeg: -3, offsetX: -4, offsetY: -2 }),
+      mouth: mouth({ width: 104, curve: 21, asymmetry: 14, tiltDeg: -5 }),
+    },
+  },
+
+  // 3. JUICIO: Un ojo ligeramente cerrado, desplazamiento de mirada y boca asimétrica
+  juicio: {
+    id: 'juicio',
+    label: 'Juicio',
+    pose: {
+      leftEye: eye({ squishY: 0.54, scaleX: 1.04, topPinch: 0.22, bottomLift: 0.12, offsetX: -13, offsetY: 2 }),
+      rightEye: eye({ squishY: 0.72, scaleX: 1.02, topPinch: 0.14, bottomLift: 0.08, offsetX: -13, offsetY: 1 }),
+      mouth: mouth({ width: 82, curve: -2, asymmetry: 11, tiltDeg: -4, offsetX: -3 }),
+    },
+  },
+
+  // 4. RIENDO: Ambos ojos se convierten en arcos y la boca se abre
+  riendo: {
+    id: 'riendo',
+    label: 'Riendo',
+    pose: {
+      leftEye: eye({ arcBlend: 1, offsetY: -4 }),
+      rightEye: eye({ arcBlend: 1, offsetY: -4 }),
+      mouth: mouth({ width: 140, curve: 30, openness: 0.86, roundness: 0.12, offsetY: 2 }),
+    },
+  },
+
+  // 5. SORPRENDIDO: Ojos muy abiertos y boca redonda
+  sorprendido: {
+    id: 'sorprendido',
+    label: 'Sorprendido',
+    pose: {
+      leftEye: eye({ squishY: 1.22, scaleX: 1.07, topPinch: -0.06, offsetY: -7 }),
+      rightEye: eye({ squishY: 1.22, scaleX: 1.07, topPinch: -0.06, offsetY: -7 }),
+      mouth: mouth({ width: 46, curve: 0, openness: 0.92, roundness: 1, offsetY: 6 }),
+    },
+  },
+
+  // 6. DURMIENDO: Ojos cerrados y boca relajada
+  durmiendo: {
+    id: 'durmiendo',
+    label: 'Durmiendo',
+    pose: {
+      leftEye: eye({ closedLine: 1, squishY: 0.06, offsetY: 6 }),
+      rightEye: eye({ closedLine: 1, squishY: 0.06, offsetY: 6 }),
+      mouth: mouth({ width: 64, curve: 3, offsetY: 3 }),
+    },
+  },
+
+  // 7. PENSANDO: Un ojo se estrecha ligeramente, mirada elevada y boca cambia de curvatura
+  pensando: {
+    id: 'pensando',
+    label: 'Pensando',
+    pose: {
+      leftEye: eye({ squishY: 0.70, scaleX: 1.02, topPinch: 0.12, offsetX: 12, offsetY: -10 }),
+      rightEye: eye({ squishY: 0.98, scaleX: 0.98, offsetX: 12, offsetY: -12 }),
+      mouth: mouth({ width: 74, curve: -4, asymmetry: -9, tiltDeg: 5, offsetX: 6 }),
+    },
+  },
+
+  // 8. ENFADADO: Ojos comprimidos e inclinados hacia dentro + boca hacia abajo
+  enfadado: {
+    id: 'enfadado',
+    label: 'Enfadado',
+    pose: {
+      leftEye: eye({ squishY: 0.64, scaleX: 1.05, topPinch: 0.34, tiltDeg: 15, offsetY: 4 }),
+      rightEye: eye({ squishY: 0.64, scaleX: 1.05, topPinch: 0.34, tiltDeg: -15, offsetY: 4 }),
+      mouth: mouth({ width: 92, curve: -24, offsetY: 8 }),
+    },
+  },
+
+  // 9. EMPÁTICO: Ojos suaves e inclinación cálida + sonrisa muy discreta
+  empatico: {
+    id: 'empatico',
+    label: 'Empático',
+    pose: {
+      leftEye: eye({ squishY: 0.88, scaleX: 1.0, topPinch: 0.06, bottomLift: 0.18, tiltDeg: -8, offsetY: 3 }),
+      rightEye: eye({ squishY: 0.88, scaleX: 1.0, topPinch: 0.06, bottomLift: 0.18, tiltDeg: 8, offsetY: 3 }),
+      mouth: mouth({ width: 80, curve: 11, offsetY: 2 }),
+    },
+  },
+
+  // 10. ESCUCHANDO: Ojos atentos y ligeramente abiertos
+  escuchando: {
+    id: 'escuchando',
+    label: 'Escuchando',
+    pose: {
+      leftEye: eye({ squishY: 1.10, scaleX: 1.03, offsetY: -4 }),
+      rightEye: eye({ squishY: 1.10, scaleX: 1.03, offsetY: -4 }),
+      mouth: mouth({ width: 82, curve: 10 }),
+    },
+  },
+
+  // Compatibilidad con estados existentes
+  guinando: {
+    id: 'guinando',
+    label: 'Guiñando',
+    pose: {
+      leftEye: eye({ squishY: 0.94, bottomLift: 0.12, offsetX: 3 }),
+      rightEye: eye({ arcBlend: 1, offsetY: 2 }),
+      mouth: mouth({ width: 104, curve: 22, asymmetry: 12, tiltDeg: -4 }),
+    },
+  },
+
+  celebrando: {
+    id: 'celebrando',
+    label: 'Celebrando',
+    pose: {
+      leftEye: eye({ arcBlend: 1, offsetY: -6 }),
+      rightEye: eye({ arcBlend: 1, offsetY: -6 }),
+      mouth: mouth({ width: 146, curve: 32, openness: 0.9, roundness: 0.14 }),
+    },
+  },
+
+  desconfiado: {
+    id: 'desconfiado',
+    label: 'Desconfiado',
+    pose: {
+      leftEye: eye({ squishY: 0.50, scaleX: 1.06, topPinch: 0.24, bottomLift: 0.16, offsetX: 13, offsetY: 2 }),
+      rightEye: eye({ squishY: 0.56, scaleX: 1.06, topPinch: 0.20, bottomLift: 0.14, offsetX: 13, offsetY: 2 }),
+      mouth: mouth({ width: 82, curve: -3, asymmetry: -9, tiltDeg: 3, offsetX: 4 }),
+    },
+  },
+};
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function lerpEye(curr: EyeMorphState, target: EyeMorphState, t: number): EyeMorphState {
+  return {
+    rx: lerp(curr.rx, target.rx, t),
+    ry: lerp(curr.ry, target.ry, t),
+    squishY: lerp(curr.squishY, target.squishY, t),
+    scaleX: lerp(curr.scaleX, target.scaleX, t),
+    topPinch: lerp(curr.topPinch, target.topPinch, t),
+    bottomLift: lerp(curr.bottomLift, target.bottomLift, t),
+    tiltDeg: lerp(curr.tiltDeg, target.tiltDeg, t),
+    offsetX: lerp(curr.offsetX, target.offsetX, t),
+    offsetY: lerp(curr.offsetY, target.offsetY, t),
+    arcBlend: lerp(curr.arcBlend, target.arcBlend, t),
+    closedLine: lerp(curr.closedLine, target.closedLine, t),
+  };
+}
+
+export function lerpMouth(curr: MouthMorphState, target: MouthMorphState, t: number): MouthMorphState {
+  return {
+    width: lerp(curr.width, target.width, t),
+    curve: lerp(curr.curve, target.curve, t),
+    asymmetry: lerp(curr.asymmetry, target.asymmetry, t),
+    tiltDeg: lerp(curr.tiltDeg, target.tiltDeg, t),
+    offsetX: lerp(curr.offsetX, target.offsetX, t),
+    offsetY: lerp(curr.offsetY, target.offsetY, t),
+    openness: lerp(curr.openness, target.openness, t),
+    roundness: lerp(curr.roundness, target.roundness, t),
+  };
+}
+
+export function resolveBehaviorExpression(
+  behaviorState: SocioBehaviorState,
+  requestedExpression: SocioExpression
+): SocioExpression {
+  switch (behaviorState) {
+    case 'REST_MODE':
+    case 'SLEEPING':
+      return 'durmiendo';
+    case 'LISTENING':
+      return requestedExpression === 'sorprendido' || requestedExpression === 'empatico'
+        ? requestedExpression
+        : 'escuchando';
+    case 'EVENT_INTERRUPT':
+      return 'escuchando';
+    case 'THINKING':
+      return requestedExpression === 'juicio' || requestedExpression === 'desconfiado'
+        ? requestedExpression
+        : 'pensando';
+    case 'RECONNECTING':
+      return 'pensando';
+    case 'CELEBRATING':
+      return requestedExpression === 'riendo' ? 'riendo' : 'celebrando';
+    case 'LAUGHING':
+      return requestedExpression === 'celebrando' ? 'celebrando' : 'riendo';
+    case 'SURPRISED':
+      return 'sorprendido';
+    case 'TEASING':
+      return requestedExpression === 'juicio' ||
+        requestedExpression === 'guinando' ||
+        requestedExpression === 'desconfiado' ||
+        requestedExpression === 'enfadado'
+        ? requestedExpression
+        : 'vacilon';
+    case 'SMOKING':
+      return requestedExpression === 'vacilon' || requestedExpression === 'empatico'
+        ? requestedExpression
+        : 'normal';
+    case 'DRINKING':
+    case 'COFFEE':
+      return requestedExpression;
+    case 'ERROR':
+      return 'enfadado';
+    case 'OFFLINE':
+      return 'pensando';
+    case 'IDLE_ANIMATION':
+    case 'SPEAKING':
+    case 'IDLE':
+    default:
+      return requestedExpression;
+  }
+}
+
+export function gazeDirectionToOffset(gaze?: GazeDirection): { x: number; y: number } {
+  switch (gaze) {
+    case 'left':
+      return { x: -13, y: 1 };
+    case 'right':
+      return { x: 13, y: 1 };
+    case 'up':
+      return { x: 2, y: -11 };
+    case 'center':
+    default:
+      return { x: 0, y: 0 };
+  }
+}

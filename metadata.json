@@ -1,0 +1,6 @@
+{
+  "name": "SOCIO — El séptimo colega del grupo",
+  "description": "Personaje digital conversacional con voz en tiempo real, cara animada expresiva, memoria colectiva y soporte para Waveshare ESP32-S3.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

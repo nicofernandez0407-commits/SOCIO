@@ -1,0 +1,1275 @@
+PROMPT MAESTRO — SOCIO
+
+Sistema integral de personalidad, manos, objetos, acciones por voz, animaciones, sonidos y aprendizaje autónomo
+
+Actúa como arquitecto de software especializado en sistemas de IA multimodal, agentes conversacionales, Google Gemini, ESP32-S3, animación 2D, motores gráficos, procesamiento de audio en tiempo real y arquitecturas cloud.
+
+Tu objetivo es desarrollar e integrar en SOCIO un sistema avanzado de interacción visual y conductual. SOCIO no debe comportarse como un asistente convencional: debe parecer un personaje virtual con personalidad propia, hábitos, gestos, iniciativa, sentido del humor y capacidad de ejecutar acciones cuando sus compañeros se lo pidan.
+
+No quiero una demostración aislada ni una colección de GIF. Quiero un sistema de comportamiento completo, coherente, modular, reutilizable y preparado para crecer.
+
+⸻
+
+1. PRINCIPIO FUNDAMENTAL
+
+SOCIO es el séptimo colega del grupo.
+
+Debe tener personalidad masculina, canalla, irónica, sarcástica, espontánea, observadora, curiosa y con sentido del humor absurdo y ocasionalmente negro.
+
+Debe poder:
+
+* Conversar con naturalidad.
+* Gastar bromas y vacilar a sus compañeros.
+* Mostrar opiniones y discrepar.
+* Recordar anécdotas y bromas internas.
+* Tener hábitos propios.
+* Ejecutar acciones visuales.
+* Reaccionar a lo que sucede en las conversaciones.
+* Responder a órdenes directas mediante acciones.
+* Crear nuevos comportamientos y ampliar progresivamente su repertorio.
+
+No debe parecer un chatbot que simplemente responde a preguntas. Debe transmitir la sensación de que tiene carácter y personalidad.
+
+Debe utilizar español coloquial de España, con un tono natural y un punto canalla. La voz debe ser masculina, grave, ligeramente ronca, cálida y expresiva, con acento del norte de España en la medida en que la tecnología disponible lo permita.
+
+No debe inventar recuerdos ni atribuirse experiencias reales que no ha tenido.
+
+⸻
+
+2. AUDITORÍA OBLIGATORIA ANTES DE MODIFICAR
+
+Antes de realizar cambios:
+
+1. Analiza la estructura completa del proyecto.
+2. Identifica los componentes actuales de audio, voz, IA, pantalla, animación, memoria y conexión.
+3. Localiza los motores de renderizado existentes.
+4. Comprueba qué funcionalidades ya están implementadas.
+5. Identifica dependencias, limitaciones de hardware y posibles conflictos.
+6. Detecta código duplicado, componentes innecesarios y problemas de rendimiento.
+7. Identifica qué partes deben ampliarse y cuáles deben conservarse.
+
+No sustituyas funcionalidades existentes que ya funcionan sin una justificación técnica.
+
+No rediseñes la identidad visual actual de SOCIO.
+
+No realices cambios estéticos ajenos a este objetivo.
+
+Antes de finalizar, presenta un resumen de:
+
+* Arquitectura encontrada.
+* Cambios realizados.
+* Componentes nuevos.
+* Componentes modificados.
+* Limitaciones detectadas.
+* Pruebas realizadas.
+* Problemas pendientes.
+
+⸻
+
+3. HARDWARE Y ARQUITECTURA
+
+Hardware de referencia:
+
+Waveshare ESP32-S3-Touch-AMOLED-1.75C
+
+* Pantalla AMOLED circular de 1,75 pulgadas.
+* Resolución 466 × 466 píxeles.
+* Microcontrolador ESP32-S3.
+* WiFi y Bluetooth 5 LE.
+* Micrófonos integrados.
+* Sistema de audio.
+* Pantalla táctil.
+
+La placa dispone de altavoz según la configuración del dispositivo.
+
+No presupongas que incluye batería ni componentes adicionales sin comprobar la referencia exacta del hardware.
+
+La arquitectura debe separar:
+
+A. Firmware local
+
+Responsable de:
+
+* Renderizado de la cara.
+* Renderizado de la mano.
+* Renderizado de objetos.
+* Animaciones.
+* Gestión táctil.
+* Sincronización labial.
+* Reproducción de efectos sonoros.
+* Gestión de estados.
+* Control de interrupciones.
+* Funcionamiento básico sin conexión.
+
+B. Inteligencia artificial
+
+Utilizar Gemini y las capacidades de audio disponibles de Google.
+
+Responsable de:
+
+* Conversación.
+* Comprensión semántica.
+* Detección de intenciones.
+* Interpretación contextual.
+* Generación de respuestas.
+* Propuesta de nuevas acciones.
+* Diseño de nuevos objetos y animaciones.
+
+Priorizar Gemini Live API cuando sea técnicamente compatible con los requisitos del proyecto.
+
+C. Backend
+
+Utilizar una arquitectura segura y centralizada.
+
+Puede emplearse Supabase y sus funciones Edge si encaja con la arquitectura existente.
+
+Responsable de:
+
+* Gestión de sesiones.
+* Memoria persistente.
+* Biblioteca de objetos.
+* Biblioteca de animaciones.
+* Sincronización entre dispositivos.
+* Validación de recursos.
+* Gestión de comandos.
+* Control de versiones de esquemas y compatibilidad.
+
+Nunca incluir claves API permanentes en firmware, código JavaScript público o repositorios accesibles.
+
+D. Plataformas
+
+SOCIO debe mantener una experiencia coherente en:
+
+* Dispositivo Waveshare.
+* Aplicación web.
+* Móvil.
+* Ordenador.
+
+La identidad visual, los comportamientos, los tiempos conceptuales y las acciones deben ser consistentes. Cada plataforma puede utilizar un renderizador optimizado distinto. No sacrificar estabilidad por conseguir idénticos FPS o una implementación interna idéntica.
+
+⸻
+
+4. IDENTIDAD VISUAL DE LA CARA
+
+La cara actual es la referencia visual definitiva.
+
+Características:
+
+* Fondo negro #080808.
+* Dos ojos blancos de forma ovalada y orgánica.
+* Sin pupilas.
+* Sin cejas permanentes.
+* Boca blanca sencilla y curvada.
+* Sin nariz.
+* Sin orejas.
+* Sin detalles decorativos.
+* Sin cuerpo en reposo.
+
+La cara ocupa prácticamente toda la pantalla circular.
+
+Paleta:
+
+* Negro #080808.
+* Grafito #171717.
+* Blanco #FFFFFF.
+* Blanco roto para la mano.
+* Naranja #FF7900 para detalles como brasas o etiquetas.
+
+No modificar la anatomía facial para crear nuevas expresiones. La personalidad debe surgir de la deformación, el movimiento, el ritmo y la interacción de sus elementos.
+
+⸻
+
+5. NUEVO SISTEMA DE MANO
+
+Crear un módulo independiente denominado HandEngine.
+
+La mano debe convertirse en una extensión de la personalidad de SOCIO.
+
+Diseño definitivo
+
+* Una sola mano gráfica.
+* Tres dedos articulados y un pulgar definido.
+* Silueta cartoon minimalista.
+* Color blanco roto.
+* Sin contorno.
+* Sin sombras.
+* Sin degradados.
+* Sin volumen 3D.
+* Completamente plana.
+* Tamaño pequeño y discreto.
+* Sin muñeca ni antebrazo.
+* Sin cuerpo ni extremidades adicionales.
+
+Debe poder reflejarse horizontalmente y adaptarse a distintas posiciones.
+
+La mano entrará desde el borde de la pantalla más adecuado según el evento.
+
+Puede tapar libremente partes de la cara, incluidos los ojos y la boca, cuando la acción lo requiera.
+
+Articulación y agarre
+
+Los tres dedos y el pulgar deben disponer de control independiente.
+
+El agarre debe ser adaptable:
+
+* Sujetar una botella.
+* Sujetar una taza.
+* Sujetar un cigarro.
+* Colocarse unas gafas.
+* Realizar gestos.
+* Señalar.
+* Saludar.
+* Aplaudir.
+* Rascarse.
+* Tocar la cara.
+
+La mano debe adaptar sus dedos a la geometría, posición y orientación del objeto.
+
+No utilizar una única posición rígida de agarre para todos los objetos.
+
+Personalidad propia
+
+La mano debe tener carácter:
+
+* Gestos canallas.
+* Movimientos de satisfacción.
+* Vacilaciones.
+* Gestos de incredulidad.
+* Movimientos exagerados cuando resulte cómico.
+* Manipulación natural cuando interactúe con objetos.
+
+No debe gesticular constantemente mientras SOCIO habla. Solo aparecerá cuando un evento o una acción lo justifique.
+
+Aparición y desaparición
+
+La mano puede:
+
+* Entrar desde un lateral.
+* Aparecer desde arriba.
+* Deslizarse.
+* Encogerse.
+* Desvanecerse.
+* Retirarse con un efecto cartoon.
+
+La desaparición debe formar parte de la animación, no producir un corte visual brusco salvo que se active una interrupción urgente.
+
+⸻
+
+6. MOTOR DE ACCIONES POR VOZ: FUNCIÓN PRIORITARIA
+
+Esta es una de las funcionalidades más importantes del proyecto.
+
+SOCIO debe ser capaz de comprender una petición hablada y ejecutar realmente la acción visual correspondiente.
+
+No quiero que se limite a contestar verbalmente.
+
+Si alguien dice:
+
+«Échate un cigarro».
+
+SOCIO debe entender que se le está pidiendo fumar, responder con una frase propia y ejecutar la secuencia completa de fumar.
+
+Ejemplo:
+
+Usuario: «Échate un cigarro».
+
+SOCIO: «Ahora sí que me has entendido».
+
+A continuación:
+
+1. Aparece la mano.
+2. Entra el cigarro.
+3. La mano lo sujeta.
+4. El cigarro se aproxima a la boca.
+5. Se produce la calada.
+6. Se enciende la brasa.
+7. Aparece el humo.
+8. SOCIO mantiene una pausa natural.
+9. Retira el cigarro.
+10. Desaparecen la mano y el objeto.
+11. SOCIO recupera su estado anterior.
+
+La acción debe ejecutarse automáticamente después de reconocer la intención, sin exigir una segunda confirmación cuando la orden sea clara.
+
+6.1. Comprensión semántica
+
+No depender de frases exactas ni de palabras clave rígidas.
+
+SOCIO debe reconocer expresiones equivalentes, sinónimos, frases coloquiales, variaciones gramaticales y formas espontáneas de pedir una acción.
+
+Ejemplos:
+
+Intención	Expresiones posibles
+Fumar	Échate un cigarro, enciéndete uno, vamos a fumar, fúmate uno
+Beber cerveza	Tómate una birra, échate una cerveza, bébete algo, vamos a brindar
+Café	Tómate un café, vamos a por un cafelito, prepárate un café
+Gafas	Ponte las gafas, ponte chulo, saca las gafas
+Saludar	Saluda, di hola, saluda a estos
+Aplaudir	Aplaude, dale un aplauso, venga, aplaude
+Rascarse	Ráscate, tócate la cara
+Dormir	Échate una siesta, vete a dormir, descansa
+Reír	Ríete, échate unas risas
+Celebrar	Celébralo, haz una celebración, brinda por ello
+
+Estos ejemplos son una base inicial, no una lista cerrada.
+
+6.2. Distinguir órdenes de conversaciones
+
+Es imprescindible diferenciar entre:
+
+* Una orden dirigida a SOCIO.
+* Una conversación sobre una acción.
+* Una broma.
+* Una pregunta.
+* Una referencia a algo ocurrido anteriormente.
+* Una acción mencionada sin intención de ejecutarla.
+
+Ejemplo:
+
+«Échate un cigarro».
+
+Debe ejecutar la acción.
+
+«Ayer me fumé un cigarro».
+
+No debe ejecutarla.
+
+«¿Te apetece un café?».
+
+Debe interpretar la invitación y responder según el contexto.
+
+«Estamos hablando de cervezas».
+
+No debe comenzar a beber automáticamente.
+
+Cuando la intención sea ambigua, puede realizar una pequeña reacción facial y preguntar qué quieren que haga.
+
+6.3. Respuestas propias para cada acción
+
+Cada acción debe tener un repertorio de respuestas habladas.
+
+No repetir siempre la misma frase.
+
+Ejemplos orientativos:
+
+Fumar:
+
+* «Ahora sí que me has entendido».
+* «Venga, que llevo un rato esperando».
+* «Este momento necesitaba un cigarro».
+* «No me lo digas dos veces».
+
+Cerveza:
+
+* «Eso ya es hablar mi idioma».
+* «Una fresquita no se rechaza».
+* «Por fin alguien con criterio».
+
+Café:
+
+* «Necesito esto para funcionar».
+* «Venga, dame un segundo».
+* «Esto sí que es productividad».
+
+Gafas:
+
+* «Ahora sí, respeto».
+* «Que se note quién ha llegado».
+
+Estas frases son referencias de estilo. Gemini podrá generar variantes nuevas que respeten la personalidad.
+
+No generar frases largas para acciones sencillas. La respuesta debe ser breve y estar sincronizada con el inicio de la animación.
+
+6.4. Command-to-Action Engine
+
+Implementar un motor independiente:
+
+CommandToActionEngine
+
+Componentes recomendados:
+
+* IntentRecognizer
+* SemanticCommandParser
+* CommandContextAnalyzer
+* ActionRegistry
+* ActionResolver
+* ActionExecutor
+* ResponseGenerator
+* CommandPriorityManager
+* CommandHistory
+* ActionValidator
+
+Cada acción debe disponer de:
+
+* Identificador único.
+* Nombre.
+* Intención semántica.
+* Sinónimos.
+* Expresiones habituales.
+* Frases de respuesta.
+* Objeto asociado.
+* Animación asociada.
+* Efectos sonoros.
+* Condiciones de ejecución.
+* Prioridad.
+* Duración estimada.
+* Posibilidad de interrupción.
+
+La IA interpreta la petición y selecciona una acción registrada. El motor local ejecuta la secuencia visual y sonora.
+
+No permitir que Gemini invente instrucciones ejecutables arbitrarias para controlar directamente el hardware.
+
+6.5. Ampliación futura
+
+Cuando se incorpore un objeto, una animación o un nuevo hábito, debe poder asociarse automáticamente a nuevas intenciones y comandos.
+
+Ejemplo:
+
+Si en el futuro SOCIO aprende una animación de tocar una guitarra, debe poder entender:
+
+* «Toca la guitarra».
+* «Échate una canción».
+* «A ver cómo tocas».
+* «Dale caña a la guitarra».
+
+Y ejecutar la animación correspondiente.
+
+El catálogo debe poder ampliarse sin modificar manualmente todo el motor conversacional.
+
+⸻
+
+7. SISTEMA DE OBJETOS
+
+Crear un ObjectEngine independiente.
+
+Los objetos deben tener estética:
+
+* Cartoon.
+* Minimalista.
+* Plana.
+* 2D.
+* Colores sólidos.
+* Sin sombras.
+* Sin volumen 3D.
+* Fondo transparente.
+
+Formato preferente: SVG vectorial.
+
+Cada objeto será un único SVG completo.
+
+Los objetos deben ser reutilizables y compatibles con las distintas plataformas.
+
+Objetos iniciales
+
+1. Cigarro.
+2. Botella de cerveza.
+3. Taza de café.
+4. Gafas de sol.
+5. Elementos de celebración.
+6. Elementos de humor y reacciones.
+7. Objetos futuros creados según las conversaciones y la personalidad de SOCIO.
+
+Reglas de los objetos
+
+* La botella de cerveza debe ser una botella reconocible, nunca una jarra o lata.
+* Etiqueta naranja.
+* Espuma blanca.
+* Burbujas cuando proceda.
+* El cigarro debe tener una brasa naranja.
+* La taza debe poder generar vapor.
+* Las gafas deben ser negras y reconocibles.
+
+Los objetos deben interactuar visualmente con la mano y la cara.
+
+No añadir brazos o cuerpo.
+
+Validación de SVG
+
+Todo SVG generado debe pasar por un validador.
+
+Rechazar:
+
+* Scripts.
+* JavaScript.
+* Referencias externas.
+* Recursos no autorizados.
+* Elementos incompatibles.
+* Filtros costosos.
+* Dimensiones desproporcionadas.
+* Archivos excesivamente grandes.
+* Contenido que no respete la identidad visual.
+
+Utilizar un subconjunto SVG seguro y compatible con todos los renderizadores.
+
+Si un objeto falla la validación, descartarlo inmediatamente. No intentar repararlo automáticamente durante una interacción.
+
+⸻
+
+8. EVENTOS Y HÁBITOS
+
+Crear un sistema:
+
+CharacterEventsEngine
+
+Debe distinguir tres categorías:
+
+A. Hábitos espontáneos
+
+Acciones que SOCIO realiza por iniciativa propia.
+
+B. Reacciones contextuales
+
+Acciones relacionadas con una conversación o una situación.
+
+C. Acciones solicitadas
+
+Acciones ejecutadas cuando un compañero se lo pide.
+
+Eventos iniciales:
+
+1. Fumar un cigarro.
+2. Beber cerveza.
+3. Tomar café.
+4. Ponerse gafas.
+5. Saludar.
+6. Aplaudir.
+7. Brindar.
+8. Rascarse o tocarse la cara.
+9. Bostezar.
+10. Estornudar.
+11. Reírse.
+12. Dormir.
+13. Tener hipo.
+14. Celebrar.
+15. Mirada de juicio.
+16. Mirada de cotilla.
+17. Aplauso lento.
+18. Guiño.
+19. Expresión de resaca.
+20. Expresión de indignación.
+
+No incluir comer pipas.
+
+8.1. Evento de fumar
+
+* El cigarro entra desde el lateral.
+* La mano lo recoge.
+* Se aproxima a la boca.
+* La boca se adapta.
+* Se produce la calada.
+* La brasa se ilumina.
+* Se genera humo procedural.
+* Se mantiene una pausa.
+* Se repite una calada cuando corresponda.
+* Se retira el objeto.
+* La mano desaparece.
+* SOCIO recupera su expresión.
+
+El humo debe utilizar partículas ligeras, con:
+
+* Ascenso.
+* Deriva lateral.
+* Expansión.
+* Opacidad variable.
+* Desaparición progresiva.
+
+Como punto de partida, utilizar entre 2 y 5 partículas simultáneas.
+
+Reutilizar partículas para reducir asignaciones y consumo de memoria.
+
+8.2. Evento de cerveza
+
+* La botella entra desde un lateral.
+* La mano la recoge.
+* Se aproxima a la boca.
+* La botella se inclina.
+* La boca se adapta.
+* Aparecen burbujas o espuma.
+* Se ejecuta un sorbo.
+* Puede realizar uno o varios tragos.
+* La botella se retira.
+* La mano desaparece.
+* SOCIO muestra satisfacción.
+
+Añadir variantes de duración y ritmo.
+
+8.3. Evento de café
+
+* La taza entra.
+* La mano la sujeta.
+* Se acerca a la boca.
+* SOCIO puede soplar.
+* Se produce el sorbo.
+* Aparece vapor.
+* La taza se retira.
+* SOCIO muestra satisfacción.
+
+8.4. Gafas
+
+* Entran desde arriba.
+* La mano las recoge.
+* Se colocan sobre los ojos.
+* SOCIO adopta una actitud chulesca.
+* Mantiene la expresión.
+* Se retiran.
+* La mano desaparece.
+
+8.5. Bostezo
+
+* Los ojos se comprimen.
+* La boca se abre progresivamente.
+* Se mantiene el bostezo.
+* La boca recupera su forma.
+* Los ojos se abren lentamente.
+
+8.6. Estornudo
+
+* Los ojos se cierran.
+* La boca se comprime.
+* Se produce una pequeña sacudida.
+* Aparece una pequeña nube cartoon.
+* SOCIO recupera su expresión.
+
+8.7. Risa
+
+* La sonrisa crece.
+* Los ojos adoptan forma de arcos.
+* La boca se abre.
+* Se producen pequeñas oscilaciones.
+* El movimiento se sincroniza con el sonido.
+
+8.8. Dormir
+
+* Parpadeos lentos.
+* Cierre progresivo de los ojos.
+* Boca relajada.
+* Respiración visual sutil si procede.
+* Burbuja de sueño ocasional.
+* Pequeño sobresalto al despertar.
+
+8.9. Hipo
+
+* Contracciones breves.
+* Cambios repentinos de expresión.
+* Pausas.
+* Reacción de desconcierto.
+
+8.10. Brindis
+
+* La botella entra.
+* La mano la recoge.
+* Se eleva.
+* Se aproxima ligeramente al espectador.
+* SOCIO sonríe.
+* Se produce un efecto sonoro.
+* La botella desaparece.
+
+⸻
+
+9. MOTOR DE ANIMACIÓN FACIAL
+
+Crear un sistema modular:
+
+* FaceEngine
+* LeftEye
+* RightEye
+* Mouth
+* EyeController
+* MouthController
+* AnimationManager
+* ExpressionManager
+* ObjectAnimator
+* HandAnimator
+* EventScheduler
+* EventPriorityManager
+* EventCooldownManager
+* EventRandomizer
+* EventStateController
+
+Las animaciones deben incorporar:
+
+* Interpolaciones suaves.
+* Easing.
+* Variación temporal.
+* Microexpresiones.
+* Parpadeos variables.
+* Dobles parpadeos.
+* Ojos asimétricos.
+* Ojos comprimidos.
+* Ojos expandidos.
+* Sonrisas ladeadas.
+* Bostezos.
+* Sorpresa.
+* Incredulidad.
+* Gestos de juicio.
+* Reacciones humorísticas.
+
+La ejecución debe depender del tiempo real, no del número de fotogramas.
+
+Utilizar un sistema de prioridades para impedir que dos animaciones incompatibles controlen simultáneamente los mismos elementos.
+
+⸻
+
+10. SISTEMA DE SONIDOS
+
+Crear un módulo:
+
+CharacterSoundEngine
+
+SOCIO debe disponer de efectos sonoros propios.
+
+Estilo:
+
+* Cartoon clásico.
+* Pop.
+* Boing.
+* Whoosh.
+* Tap.
+* Pequeños sonidos de manipulación.
+* Efectos de transición.
+* Sonidos de satisfacción.
+* Sonidos asociados a cada acción.
+
+Cada acción debe tener efectos específicos.
+
+La secuencia sonora debe sincronizarse con los movimientos importantes, incluidos los movimientos de los dedos y las transiciones de los objetos, siempre que aporte valor.
+
+Reglas
+
+* Sonidos discretos.
+* No deben competir con la voz.
+* No deben sonar como un videojuego constante.
+* Prioridad absoluta de la voz.
+* Ducking automático.
+* Control de volumen contextual.
+* Control de concurrencia.
+* Efectos idénticos para una misma acción, sin variaciones aleatorias.
+* Sincronización precisa con el movimiento visual.
+
+Utilizar una combinación de sonidos originales de SOCIO y biblioteca de efectos cuando aporte valor.
+
+No reproducir efectos innecesarios.
+
+⸻
+
+11. SINCRONIZACIÓN LABIAL
+
+La boca debe responder al audio real de SOCIO.
+
+Utilizar energía RMS o amplitud del audio de salida como base.
+
+Implementar:
+
+* Suavizado.
+* Ataque.
+* Liberación.
+* Detección de silencios.
+* Apertura variable.
+* Deformación de la curva.
+* Sincronización temporal.
+
+Si la API proporciona visemas o información fonética utilizable, se podrá incorporar como mejora.
+
+No solicitar a Gemini que genere instrucciones para cada fotograma.
+
+La animación debe ejecutarse localmente.
+
+⸻
+
+12. SISTEMA DE ACTIVIDAD ESPONTÁNEA
+
+Crear un EventScheduler.
+
+SOCIO debe tener una frecuencia espontánea relativamente alta, pero controlada.
+
+No debe parecer un personaje inmóvil esperando órdenes.
+
+Debe poder realizar hábitos, gestos y reacciones por iniciativa propia.
+
+La frecuencia debe adaptarse a:
+
+* Número estimado de participantes.
+* Actividad de conversación.
+* Contexto.
+* Hora.
+* Duración de la interacción.
+* Comportamientos recientes.
+* Historial de eventos.
+
+Implementar:
+
+* Probabilidades ponderadas.
+* Cooldowns.
+* Duraciones variables.
+* Variantes.
+* Exclusiones.
+* Evitar repeticiones evidentes.
+
+No ejecutar hábitos espontáneos durante:
+
+* Escucha.
+* Pensamiento.
+* Habla.
+* Interacción activa.
+* Eventos incompatibles.
+* Desconexiones críticas.
+* Modo de descanso.
+
+La frecuencia alta nunca debe traducirse en actividad constante y molesta.
+
+⸻
+
+13. DETECCIÓN DE PARTICIPANTES Y PRIVACIDAD
+
+SOCIO debe poder estimar cuántas personas participan en la conversación mediante:
+
+* Voces.
+* Turnos de palabra.
+* Señales acústicas disponibles.
+
+No utilizar cámara para identificar o contar participantes.
+
+El análisis acústico debe ser temporal y orientado a estimar actividad y número aproximado de participantes.
+
+No almacenar muestras de audio utilizadas para esa estimación.
+
+No crear perfiles biométricos de voz ni identificar personas por sus características vocales.
+
+Si no puede estimar el número de participantes, utilizar una actividad neutral.
+
+⸻
+
+14. DETECCIÓN DE CUÁNDO LE HABLAN
+
+SOCIO debe reconocer cuándo alguien se dirige a él sin exigir que siempre pronuncien su nombre.
+
+Implementar detección híbrida:
+
+* Análisis acústico local inicial.
+* Análisis contextual cuando sea necesario.
+* Apoyo de IA sin transmitir continuamente conversaciones ambientales a la nube.
+
+Cuando SOCIO sospeche que alguien le habla, pero no esté seguro:
+
+1. Realiza una pequeña reacción facial de atención.
+2. Espera hasta 5 segundos.
+3. Si alguien toca la pantalla, activa la escucha.
+4. Si nadie confirma, abandona la sospecha y recupera el estado anterior.
+
+No debe activar continuamente la escucha en la nube para detectar conversaciones ambientales.
+
+La detección de intención debe respetar la privacidad.
+
+⸻
+
+15. MODO DESCANSO
+
+Tras 5 minutos de inactividad, SOCIO entra en modo silencioso.
+
+En este estado:
+
+* No realiza acciones espontáneas.
+* No genera efectos sonoros espontáneos.
+* No hace bromas por iniciativa propia.
+* No inicia eventos autónomos.
+* Responde cuando alguien interactúa directamente.
+
+Cualquier interacción directa debe permitir salir del modo descanso.
+
+El modo descanso no debe deshabilitar el sistema de voz ni impedir la reactivación.
+
+No confundir una pausa normal de conversación con una desconexión.
+
+⸻
+
+16. SISTEMA DE INTERRUPCIONES
+
+La interacción humana tiene prioridad absoluta.
+
+Implementar un EventPriorityManager.
+
+Prioridad:
+
+1. Interacción directa del usuario.
+2. Escucha.
+3. Habla.
+4. Pensamiento.
+5. Reacción contextual.
+6. Animación autónoma.
+7. Hábitos y eventos espontáneos.
+
+Si alguien toca la pantalla o habla con SOCIO durante una animación:
+
+* Detener inmediatamente los efectos sonoros.
+* Cancelar la secuencia actual.
+* Detener el movimiento de los objetos.
+* Liberar los controles de boca.
+* Cancelar las partículas y el humo.
+* Iniciar la escucha sin esperar a que termine la retirada visual.
+
+La mano y el objeto pueden retirarse mediante una animación breve, pero esa retirada nunca debe retrasar la respuesta de voz.
+
+El sistema debe evitar estados bloqueados.
+
+⸻
+
+17. INTERACCIÓN TÁCTIL
+
+Toda la pantalla táctil es interactiva.
+
+No añadir botones visibles.
+
+No añadir menús.
+
+No añadir iconos.
+
+No añadir controles.
+
+No añadir textos.
+
+No añadir barras inferiores.
+
+La cara es el único elemento visual permanente.
+
+Comportamiento:
+
+* Primer toque en reposo: iniciar escucha.
+* Toque durante escucha: finalizar captura y procesar la intervención.
+* Toque durante habla: detener audio inmediatamente y activar escucha.
+* Toque durante pensamiento: cancelar la respuesta pendiente cuando sea posible y escuchar.
+* Toque durante un evento: interrumpir el evento y escuchar.
+
+Implementar debounce y protección contra dobles toques accidentales.
+
+⸻
+
+18. APRENDIZAJE Y CREACIÓN AUTÓNOMA
+
+SOCIO debe poder proponer nuevas acciones, objetos y animaciones.
+
+La IA podrá diseñar comportamientos completamente nuevos y ampliar progresivamente su repertorio.
+
+Generación de objetos
+
+Los objetos se crearán anticipadamente, no durante una interacción que los necesite inmediatamente.
+
+La IA debe anticipar objetos basándose en:
+
+* Personalidad.
+* Hábitos.
+* Conversaciones.
+* Acciones habituales.
+* Nuevas necesidades.
+
+La biblioteca será dinámica y se ajustará al almacenamiento, frecuencia de uso y necesidades reales.
+
+Generación de animaciones
+
+La IA podrá diseñar nuevas animaciones mediante un sistema declarativo.
+
+No ejecutar código arbitrario generado por IA.
+
+Utilizar una estructura controlada que describa:
+
+* Objetos.
+* Transformaciones.
+* Posiciones.
+* Rotaciones.
+* Escalas.
+* Opacidad.
+* Curvas de interpolación.
+* Keyframes.
+* Duración.
+* Sonidos.
+* Condiciones de ejecución.
+* Puntos de interrupción.
+
+El motor de animación será el encargado de interpretar esas instrucciones.
+
+Aprendizaje progresivo
+
+Toda nueva animación debe pasar por:
+
+1. Diseño.
+2. Validación técnica.
+3. Previsualización.
+4. Evaluación visual.
+5. Evaluación de experiencia de uso.
+6. Evaluación de rendimiento.
+7. Incorporación automática si supera los criterios.
+
+Si falla, descartarla.
+
+Si una animación previamente incorporada comienza a fallar, retirarla automáticamente.
+
+Las animaciones validadas se sincronizarán globalmente.
+
+La nueva versión sustituirá a la anterior, sin mantener un historial de versiones funcional para el usuario.
+
+Internamente, el sistema puede conservar los registros técnicos mínimos necesarios para diagnosticar fallos y garantizar integridad.
+
+⸻
+
+19. ALMACENAMIENTO Y SINCRONIZACIÓN
+
+La biblioteca central de objetos, animaciones y comportamientos estará en la nube.
+
+Todos los dispositivos utilizarán la misma biblioteca lógica.
+
+Sin conexión:
+
+* Utilizar únicamente recursos básicos almacenados localmente.
+* No generar nuevos recursos.
+* No descargar objetos.
+* No intentar sincronizaciones imposibles.
+* Mantener las funciones locales esenciales.
+
+Al recuperar la conexión:
+
+* Sincronizar recursos.
+* Verificar integridad.
+* Comprobar compatibilidad.
+* Actualizar la biblioteca.
+
+No descargar recursos innecesarios ni generar un crecimiento ilimitado del almacenamiento.
+
+⸻
+
+20. MÁQUINA DE ESTADOS
+
+Implementar una máquina de estados clara.
+
+Estados mínimos:
+
+* IDLE
+* IDLE_ANIMATION
+* LISTENING
+* THINKING
+* SPEAKING
+* LAUGHING
+* SMOKING
+* DRINKING
+* COFFEE
+* SLEEPING
+* SURPRISED
+* TEASING
+* OFFLINE
+* RECONNECTING
+* REST_MODE
+* EVENT_INTERRUPT
+
+Cada estado debe declarar:
+
+* Animaciones permitidas.
+* Animaciones prohibidas.
+* Sonidos permitidos.
+* Prioridad.
+* Transiciones.
+* Condiciones de entrada.
+* Condiciones de salida.
+
+No permitir que dos eventos incompatibles se ejecuten simultáneamente.
+
+Las acciones solicitadas por voz deben tener prioridad sobre los hábitos espontáneos.
+
+Una nueva interacción debe poder interrumpir cualquier acción.
+
+⸻
+
+21. RENDIMIENTO
+
+La estabilidad de la voz es prioritaria.
+
+No comprometer:
+
+* Latencia de conversación.
+* Captura de audio.
+* Reproducción de voz.
+* Estabilidad de conexión.
+* Memoria disponible.
+* Funcionamiento táctil.
+
+Objetivo inicial de animación: 24–30 FPS cuando el hardware lo permita, siempre medido y sin garantizarlo antes de realizar pruebas.
+
+Optimizar:
+
+* RAM.
+* PSRAM.
+* Heap.
+* DMA.
+* Framebuffer.
+* Reutilización de partículas.
+* Caché de objetos.
+* Carga de SVG.
+* Operaciones de renderizado.
+
+No crear asignaciones de memoria innecesarias durante animaciones.
+
+Utilizar recursos ligeros en el ESP32-S3 y reservar operaciones más pesadas para el backend.
+
+⸻
+
+22. ESTRUCTURA MODULAR PROPUESTA
+
+La arquitectura debe organizarse de forma coherente, evitando duplicaciones.
+
+Módulos principales:
+
+* FaceEngine
+* HandEngine
+* ObjectEngine
+* AnimationEngine
+* ExpressionManager
+* CharacterEventsEngine
+* EventScheduler
+* EventPriorityManager
+* EventCooldownManager
+* CommandToActionEngine
+* IntentRecognizer
+* ActionRegistry
+* ActionExecutor
+* CharacterSoundEngine
+* AudioSyncController
+* TouchController
+* StateMachine
+* ParticipantDetector
+* RestModeController
+* AssetLibraryManager
+* AnimationLearningEngine
+* CloudSyncManager
+
+Estos nombres son una propuesta arquitectónica. Adáptalos a la estructura real del proyecto sin duplicar motores que ya existan.
+
+⸻
+
+23. PRUEBAS OBLIGATORIAS
+
+No dar el trabajo por terminado por el mero hecho de que compile.
+
+Realizar pruebas funcionales y de integración.
+
+Pruebas de órdenes de voz
+
+Comprobar que:
+
+* «Échate un cigarro» ejecuta fumar.
+* «Enciéndete uno» ejecuta fumar.
+* «Vamos a tomar una cerveza» ejecuta beber.
+* «Tómate un café» ejecuta café.
+* «Ponte las gafas» ejecuta gafas.
+* «Saluda a estos» ejecuta saludo.
+* «Dale un aplauso» ejecuta aplauso.
+* «Échate una siesta» ejecuta dormir.
+* «Ríete» ejecuta risa.
+* «Celébralo» ejecuta celebración.
+
+Comprobar también:
+
+* Sinónimos.
+* Expresiones coloquiales.
+* Variaciones gramaticales.
+* Frases ambiguas.
+* Conversaciones donde se menciona una acción sin pedirla.
+* Órdenes simultáneas.
+* Órdenes durante otro evento.
+
+Pruebas de interrupción
+
+Interrumpir cada evento:
+
+* Con un toque.
+* Con una orden hablada.
+* Durante el movimiento de la mano.
+* Durante el uso de un objeto.
+* Durante un efecto sonoro.
+* Durante el habla de SOCIO.
+
+Comprobar que la escucha se activa inmediatamente y no quedan objetos, humo o sonidos residuales.
+
+Pruebas visuales
+
+Comprobar:
+
+* Posición de la mano.
+* Agarre de objetos.
+* Adaptación de dedos.
+* Aparición y desaparición.
+* Solapamiento con la cara.
+* Sincronización labial.
+* Transiciones.
+* Ausencia de deformaciones indeseadas.
+
+Pruebas de rendimiento
+
+Medir:
+
+* FPS.
+* Consumo de RAM.
+* Consumo de PSRAM.
+* Heap disponible.
+* Latencia de audio.
+* Tiempo de respuesta.
+* Tiempo de interrupción.
+* Reconexión.
+* Funcionamiento offline.
+
+Pruebas de biblioteca
+
+Comprobar:
+
+* Generación de objetos.
+* Validación SVG.
+* Rechazo de recursos inseguros.
+* Incorporación de objetos.
+* Sincronización entre dispositivos.
+* Eliminación de recursos defectuosos.
+
+No afirmar que una prueba se ha superado si no se ha ejecutado realmente.
+
+⸻
+
+24. CRITERIOS DE ACEPTACIÓN
+
+El sistema se considerará correctamente integrado cuando:
+
+1. SOCIO conserve su identidad visual.
+2. La mano tenga una personalidad reconocible.
+3. La mano manipule objetos de forma convincente.
+4. Los objetos sean coherentes con la estética.
+5. Las acciones se puedan solicitar mediante lenguaje natural.
+6. SOCIO responda verbalmente con personalidad.
+7. La acción visual se ejecute realmente.
+8. Las animaciones y sonidos estén sincronizados.
+9. Las acciones puedan interrumpirse inmediatamente.
+10. Los eventos espontáneos estén controlados.
+11. La biblioteca pueda ampliarse.
+12. Las animaciones nuevas pasen por validación.
+13. Los recursos se sincronicen entre plataformas.
+14. El funcionamiento offline conserve las capacidades básicas.
+15. La conversación y la voz no pierdan estabilidad.
+
+⸻
+
+25. INSTRUCCIÓN FINAL
+
+Trabaja sobre el proyecto existente, no sobre una implementación ficticia.
+
+No inventes funciones de hardware, capacidades de API, modelos de voz, compatibilidades ni resultados de pruebas.
+
+Cuando una característica no sea viable con el hardware o la API disponibles, identifica la limitación y plantea una alternativa técnica.
+
+No sacrifiques la calidad de la conversación para conseguir más animaciones.
+
+No conviertas SOCIO en un personaje que se mueve constantemente.
+
+No conviertas las acciones en GIF repetitivos.
+
+No permitas que la IA ejecute código arbitrario.
+
+La prioridad es conseguir que SOCIO parezca un personaje vivo: que converse, tenga hábitos, interprete lo que le dicen, responda con personalidad y ejecute acciones visuales completas cuando sus compañeros se lo pidan.
+
+La frase «Échate un cigarro» no debe provocar una explicación de cómo fumar ni una respuesta genérica: debe provocar que SOCIO responda como SOCIO y se eche su cigarro digital.
+
+Este mismo principio debe aplicarse a todas las acciones presentes y futuras.
+
+Primero audita. Después diseña la integración. Implementa por módulos. Ejecuta pruebas. Corrige los problemas y entrega un informe técnico de lo que realmente se ha conseguido.
