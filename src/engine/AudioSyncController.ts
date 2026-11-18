@@ -1,4 +1,4 @@
-import { AudioController } from './AudioController.ts';
+import { AudioController, type BufferedVoiceCaptureResult } from './AudioController.ts';
 
 export interface AudioSyncSample {
   outputRms: number;
@@ -59,6 +59,7 @@ export class AudioSyncController {
   private lastPlaybackActiveMs = -Infinity;
   private latestOutputRms = 0;
   private lastSampleIsPlaying = false;
+  private bufferedListeningActive = false;
 
   constructor(audioCtrl?: AudioController) {
     this.audioCtrl = audioCtrl ?? new AudioController();
@@ -193,7 +194,12 @@ export class AudioSyncController {
 
       onSync({
         outputRms: accentedOut,
-        inputRms: this.vadActive ? Math.max(this.smoothIn, 0.04) : this.smoothIn < 0.015 ? 0 : this.smoothIn * 0.35,
+        inputRms:
+          this.vadActive || this.bufferedListeningActive
+            ? Math.max(this.smoothIn, this.vadActive ? 0.04 : 0.02)
+            : this.smoothIn < 0.015
+              ? 0
+              : this.smoothIn * 0.35,
         isPlaying,
         vadActive: this.vadActive,
         noiseFloor: this.ambientNoiseFloor,
@@ -202,7 +208,12 @@ export class AudioSyncController {
     });
   }
 
+  public unlockPlayback(): void {
+    this.audioCtrl.unlockOutputAudio();
+  }
+
   public startListening(onPcmBase64: (base64: string) => void): Promise<void> {
+    this.bufferedListeningActive = false;
     this.resetVad();
     return this.audioCtrl.startMicCapture(onPcmBase64, (samples, playing) => {
       const decision = this.evaluateMicFrame(samples, playing || this.lastSampleIsPlaying);
@@ -211,8 +222,26 @@ export class AudioSyncController {
   }
 
   public stopListening(): void {
+    this.bufferedListeningActive = false;
     this.resetVad();
     this.audioCtrl.stopMicCapture();
+  }
+
+  public async startBufferedListening(): Promise<void> {
+    this.resetVad();
+    this.bufferedListeningActive = true;
+    try {
+      await this.audioCtrl.startBufferedMicCapture();
+    } catch (err) {
+      this.bufferedListeningActive = false;
+      throw err;
+    }
+  }
+
+  public stopBufferedListening(): BufferedVoiceCaptureResult {
+    this.bufferedListeningActive = false;
+    this.resetVad();
+    return this.audioCtrl.stopBufferedMicCapture();
   }
 
   public enqueuePcm24kChunk(base64Pcm: string): void {

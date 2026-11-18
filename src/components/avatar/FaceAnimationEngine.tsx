@@ -19,6 +19,8 @@ import { sharedSoundEngine } from '../../engine/CharacterSoundEngine.ts';
 import {
   ParticipantDetector,
   RestModeController,
+  VISUAL_SLEEP_INACTIVITY_MS,
+  VISUAL_YAWN_INACTIVITY_MS,
 } from '../../engine/ContextAwarenessEngine.ts';
 import {
   EXPRESSION_PRESETS,
@@ -49,6 +51,9 @@ import { LeftEye } from './LeftEye.tsx';
 import { applyMouthGeometryToDom, Mouth, type MouthDomHandles } from './Mouth.tsx';
 import { ObjectRenderer } from './ObjectRenderer.tsx';
 import { RightEye } from './RightEye.tsx';
+import { SocioIcon } from '../icons/SocioIcons.tsx';
+
+export type TalkButtonState = 'idle' | 'listening' | 'processing';
 
 export interface FaceAnimationEngineProps {
   expression: SocioExpression;
@@ -67,11 +72,13 @@ export interface FaceAnimationEngineProps {
   smokingTestSignal?: number;
   smokingInterruptSignal?: number;
   smokingTouchAbortSignal?: number;
-  activeCommandAction?: { eventId: CharacterEventId; seq: number } | null;
+  activeCommandAction?: { eventId: CharacterEventId; seq: number; executionId?: string } | null;
   librarySyncSignal?: number;
   soundVolume?: number;
   soundMuted?: boolean;
   allowProps?: boolean;
+  talkButtonState?: TalkButtonState;
+  onToggleTalkButton?: () => void;
   onSmokingPhaseChange?: (phase: SmokingPhase) => void;
   onCharacterEventPhase?: (activeEventId: CharacterEventId | null) => void;
   onRestModeChange?: (resting: boolean) => void;
@@ -123,6 +130,8 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
   soundVolume = 0.9,
   soundMuted = false,
   allowProps = true,
+  talkButtonState = 'idle',
+  onToggleTalkButton,
   onSmokingPhaseChange,
   onCharacterEventPhase,
   onRestModeChange,
@@ -264,8 +273,16 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
     }
   }, [smokingTouchAbortSignal]);
 
+  const lastExecutionIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!activeCommandAction) return;
+    if (activeCommandAction.executionId && lastExecutionIdRef.current === activeCommandAction.executionId) {
+      return;
+    }
+    if (activeCommandAction.executionId) {
+      lastExecutionIdRef.current = activeCommandAction.executionId;
+    }
     const now = Date.now();
     restControllerRef.current?.wake(now);
     participantDetectorRef.current?.recordAcousticBurst(now);
@@ -283,6 +300,7 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
         eventId: activeCommandAction.eventId,
         category: 'commanded',
         nowMs: now,
+        executionId: activeCommandAction.executionId,
       });
     }
   }, [activeCommandAction]);
@@ -384,7 +402,9 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
         onRestModeChangeRef.current?.(isRestMode);
       }
 
-      const isInactiveLong = p.behaviorState === 'IDLE' && wallNow - p.lastActivityTs > 75000;
+      const idleForMs = wallNow - p.lastActivityTs;
+      const isDrowsyCue = p.behaviorState === 'IDLE' && idleForMs >= VISUAL_YAWN_INACTIVITY_MS && idleForMs < VISUAL_SLEEP_INACTIVITY_MS;
+      const isInactiveLong = p.behaviorState === 'IDLE' && idleForMs >= VISUAL_SLEEP_INACTIVITY_MS;
 
       // 1. Evaluate smoking scheduler & strict interaction priority guards
       const smokingGuards = {
@@ -490,12 +510,14 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
         isRestMode,
       });
 
+      const baseExprForIdle = idleAction.active
+        ? idleAction.expression
+        : isDrowsyCue && p.expression === 'normal'
+          ? 'pensando'
+          : p.expression;
       const activeExpr =
         eventOut.expressionOverride ??
-        resolveBehaviorExpression(
-          arbitratedState,
-          idleAction.active ? idleAction.expression : p.expression
-        );
+        resolveBehaviorExpression(arbitratedState, baseExprForIdle);
       const effectiveGaze: GazeDirection =
         eventOut.gazeOverride ??
         (p.explicitGaze !== 'center'
@@ -623,6 +645,64 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
           </>
         )}
       </svg>
+
+      {onToggleTalkButton && (
+        <div
+          className="pointer-events-auto absolute left-1/2 bottom-[11%] -translate-x-1/2 z-20 flex items-center justify-center"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleTalkButton();
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            disabled={talkButtonState === 'processing'}
+            aria-pressed={talkButtonState === 'listening'}
+            aria-label={
+              talkButtonState === 'listening'
+                ? 'Dejar de hablar y emitir mensaje a SOCIO'
+                : talkButtonState === 'processing'
+                  ? 'SOCIO está preparando su respuesta'
+                  : 'Activar conversación por voz con SOCIO'
+            }
+            title={
+              talkButtonState === 'listening'
+                ? 'Pulsa de nuevo para emitir el mensaje'
+                : talkButtonState === 'processing'
+                  ? 'Procesando mensaje...'
+                  : 'Hablar con SOCIO'
+            }
+            style={
+              talkButtonState === 'listening'
+                ? { transform: `scale(${(1 + Math.min(0.18, inputLevel * 0.28)).toFixed(3)})` }
+                : undefined
+            }
+            className={`relative flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
+              talkButtonState === 'listening'
+                ? 'border-[#FF7900] bg-[#FF7900]/20 text-[#FF7900] shadow-[0_0_18px_rgba(255,121,0,0.35)]'
+                : talkButtonState === 'processing'
+                  ? 'border-white/25 bg-white/10 text-white/70 cursor-wait'
+                  : 'border-white/15 bg-white/[0.06] text-white/65 hover:border-white/35 hover:bg-white/[0.12] hover:text-white active:scale-95'
+            }`}
+          >
+            {talkButtonState === 'listening' && (
+              <span className="pointer-events-none absolute inset-0 rounded-full border border-[#FF7900]/60 animate-ping" />
+            )}
+            {talkButtonState === 'listening' ? (
+              <SocioIcon name="send" size={14} />
+            ) : talkButtonState === 'processing' ? (
+              <SocioIcon name="sync" size={14} className="animate-spin" />
+            ) : (
+              <SocioIcon name="mic" size={15} />
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

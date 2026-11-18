@@ -305,3 +305,6 @@ export class HandEngine {
     return this.current;
   }
 }
+
+export class HandAnimator extends HandEngine {}
+

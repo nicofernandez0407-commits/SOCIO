@@ -1,0 +1,255 @@
+export interface GeminiErrorInfo {
+  code: number | null;
+  status: string | null;
+  rawMessage: string;
+  isTransient: boolean;
+  isModelUnsupported: boolean;
+  friendlyMessage: string;
+}
+
+export class SocioGeminiUnavailableError extends Error {
+  readonly httpStatus: number;
+  readonly retryable: boolean;
+  readonly attemptedModels: string[];
+  readonly userMessage: string;
+  readonly causeError: unknown;
+
+  constructor(params: {
+    userMessage?: string;
+    attemptedModels: string[];
+    httpStatus?: number;
+    causeError?: unknown;
+  }) {
+    const msg =
+      params.userMessage ||
+      'Los servidores de Gemini están temporalmente saturados (503). Inténtalo de nuevo en unos segundos.';
+    super(msg);
+    this.name = 'SocioGeminiUnavailableError';
+    this.httpStatus = params.httpStatus ?? 503;
+    this.retryable = true;
+    this.attemptedModels = params.attemptedModels;
+    this.userMessage = msg;
+    this.causeError = params.causeError;
+  }
+}
+
+export function parseGeminiErrorInfo(err: unknown): GeminiErrorInfo {
+  const errObj = err as {
+    status?: number;
+    code?: number | string;
+    message?: string;
+    error?: { code?: number; status?: string; message?: string };
+  } | null;
+
+  let rawMessage = '';
+  if (typeof err === 'string') {
+    rawMessage = err;
+  } else if (errObj && typeof errObj.message === 'string') {
+    rawMessage = errObj.message;
+  } else if (errObj?.error?.message) {
+    rawMessage = errObj.error.message;
+  }
+
+  let code: number | null =
+    typeof errObj?.status === 'number'
+      ? errObj.status
+      : typeof errObj?.code === 'number'
+        ? errObj.code
+        : typeof errObj?.error?.code === 'number'
+          ? errObj.error.code
+          : null;
+
+  let status: string | null =
+    typeof errObj?.error?.status === 'string'
+      ? errObj.error.status
+      : typeof errObj?.code === 'string'
+        ? errObj.code
+        : null;
+
+  // Attempt to unwrap raw JSON payloads like {"error":{"code":503,"message":"...","status":"UNAVAILABLE"}}
+  const jsonStart = rawMessage.indexOf('{');
+  if (jsonStart !== -1) {
+    const candidate = rawMessage.slice(jsonStart);
+    try {
+      const parsed = JSON.parse(candidate) as {
+        error?: { code?: number; status?: string; message?: string };
+        code?: number;
+        status?: string;
+        message?: string;
+      };
+      const nested = parsed.error ?? parsed;
+      if (typeof nested.code === 'number') code = nested.code;
+      if (typeof nested.status === 'string') status = nested.status;
+      if (typeof nested.message === 'string' && nested.message.trim()) {
+        rawMessage = nested.message.trim();
+      }
+    } catch {
+      // Ignore malformed partial JSON and rely on regex extraction below
+    }
+  }
+
+  if (code === null) {
+    const codeMatch = rawMessage.match(/\b(503|502|504|429|404|400|401|403)\b/);
+    if (codeMatch) {
+      code = Number(codeMatch[1]);
+    }
+  }
+  if (!status) {
+    const statusMatch = rawMessage.match(
+      /\b(UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|INTERNAL|NOT_FOUND|INVALID_ARGUMENT|PERMISSION_DENIED)\b/
+    );
+    if (statusMatch) {
+      status = statusMatch[1];
+    }
+  }
+
+  const lower = rawMessage.toLowerCase();
+  const isSaturation =
+    code === 503 ||
+    code === 502 ||
+    code === 504 ||
+    status === 'UNAVAILABLE' ||
+    status === 'INTERNAL' ||
+    status === 'DEADLINE_EXCEEDED' ||
+    /high demand|overloaded|temporarily unavailable|service unavailable|try again later/i.test(lower);
+
+  const isRateLimit =
+    code === 429 ||
+    status === 'RESOURCE_EXHAUSTED' ||
+    /rate limit|quota|too many requests|resource exhausted/i.test(lower);
+
+  const isNetworkGlitch =
+    /econnreset|etimedout|eai_again|socket hang up|fetch failed|network/i.test(lower);
+
+  const isTransient = isSaturation || isRateLimit || isNetworkGlitch;
+
+  const isModelUnsupported =
+    code === 404 ||
+    code === 400 ||
+    status === 'NOT_FOUND' ||
+    status === 'INVALID_ARGUMENT' ||
+    /model .* not found|not supported for|unknown model/i.test(lower);
+
+  let friendlyMessage = 'Error temporal al comunicar con SOCIO. Inténtalo de nuevo.';
+  if (isRateLimit) {
+    friendlyMessage =
+      'Se ha alcanzado un límite temporal de peticiones en Gemini. Espera unos segundos y reintenta.';
+  } else if (isSaturation || isNetworkGlitch) {
+    friendlyMessage =
+      'Los servidores de Gemini tienen un pico de demanda ahora mismo. Inténtalo de nuevo en unos segundos.';
+  } else if (code === 401 || code === 403 || status === 'PERMISSION_DENIED') {
+    friendlyMessage = 'Error de permisos o clave de API en el servidor de Gemini.';
+  } else if (rawMessage && !rawMessage.trim().startsWith('{')) {
+    friendlyMessage = rawMessage;
+  }
+
+  return {
+    code,
+    status,
+    rawMessage,
+    isTransient,
+    isModelUnsupported,
+    friendlyMessage,
+  };
+}
+
+export interface FallbackExecutionOptions<T> {
+  models: string[];
+  maxAttemptsPerModel?: number;
+  baseDelayMs?: number;
+  maxTotalTimeMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+  fn: (model: string, attemptIndex: number) => Promise<T>;
+}
+
+export interface FallbackExecutionResult<T> {
+  value: T;
+  modelUsed: string;
+  fallbackUsed: boolean;
+  attempts: number;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export async function executeWithModelFallback<T>(
+  opts: FallbackExecutionOptions<T>
+): Promise<FallbackExecutionResult<T>> {
+  const uniqueModels = Array.from(new Set(opts.models.filter((m) => Boolean(m && m.trim()))));
+  if (uniqueModels.length === 0) {
+    throw new Error('No hay modelos Gemini configurados para ejecutar la petición.');
+  }
+
+  const maxAttemptsPerModel = opts.maxAttemptsPerModel ?? 2;
+  const baseDelayMs = opts.baseDelayMs ?? 380;
+  const maxTotalTimeMs = opts.maxTotalTimeMs ?? 20_000;
+  const sleep = opts.sleepFn ?? defaultSleep;
+  const startedAt = Date.now();
+
+  const attemptedModels: string[] = [];
+  let totalAttempts = 0;
+  let lastErr: unknown = null;
+  let lastInfo: GeminiErrorInfo | null = null;
+
+  for (let mIdx = 0; mIdx < uniqueModels.length; mIdx++) {
+    const model = uniqueModels[mIdx];
+    const hasMoreModels = mIdx < uniqueModels.length - 1;
+    attemptedModels.push(model);
+
+    for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
+      if (Date.now() - startedAt > maxTotalTimeMs && totalAttempts > 0) {
+        break;
+      }
+      totalAttempts += 1;
+      try {
+        const value = await opts.fn(model, attempt);
+        return {
+          value,
+          modelUsed: model,
+          fallbackUsed: mIdx > 0,
+          attempts: totalAttempts,
+        };
+      } catch (err) {
+        lastErr = err;
+        lastInfo = parseGeminiErrorInfo(err);
+
+        // If a specialized model rejects an argument/format (400/404) and we have another model, jump straight to fallback
+        if (lastInfo.isModelUnsupported && hasMoreModels) {
+          break;
+        }
+
+        // Non-transient auth/validation errors with no fallback reason -> rethrow immediately
+        if (!lastInfo.isTransient) {
+          throw err;
+        }
+
+        const remainingMs = maxTotalTimeMs - (Date.now() - startedAt);
+        const hasRetryOnSameModel = attempt < maxAttemptsPerModel;
+
+        if (remainingMs <= 120) {
+          break;
+        }
+
+        if (hasRetryOnSameModel) {
+          const jitter = Math.floor(Math.random() * 140);
+          const delay = Math.min(remainingMs - 80, baseDelayMs * attempt + jitter);
+          if (delay > 0) await sleep(delay);
+        } else if (hasMoreModels) {
+          // Brief pause before failing over to lighter model
+          const delay = Math.min(remainingMs - 80, 220);
+          if (delay > 0) await sleep(delay);
+        }
+      }
+    }
+  }
+
+  if (lastInfo?.isTransient) {
+    throw new SocioGeminiUnavailableError({
+      userMessage: lastInfo.friendlyMessage,
+      attemptedModels,
+      httpStatus: 503,
+      causeError: lastErr,
+    });
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error(lastInfo?.friendlyMessage || 'Error en Gemini.');
+}

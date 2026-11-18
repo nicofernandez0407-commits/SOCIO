@@ -33,7 +33,7 @@ export type SocioBehaviorState =
   | 'EVENT_INTERRUPT'
   | 'ERROR';
 
-export type DigitalProp = 'none' | 'cigar' | 'sunglasses' | 'beer_bottle' | 'coffee_cup' | 'confetti' | 'crown' | 'pipas';
+export type DigitalProp = 'none' | 'cigar' | 'sunglasses' | 'beer_bottle' | 'coffee_cup' | 'confetti' | 'crown';
 
 export type GazeDirection = 'center' | 'left' | 'right' | 'up';
 
@@ -43,6 +43,38 @@ export interface ContextualReaction {
   gaze?: GazeDirection;
   prop?: DigitalProp;
   seriousMode?: boolean;
+}
+
+export interface CommandExecutionPayload {
+  executionId: string;
+  eventId: CharacterEventId;
+  objectSlug: string | null;
+  behaviorState: SocioBehaviorState;
+  source: 'gemini_tool' | 'fallback_parser' | 'manual';
+  issuedAtMs: number;
+}
+
+export interface SyncQueueStatus {
+  configured: boolean;
+  ready: boolean;
+  error: string | null;
+  pendingCount: number;
+  failedCount: number;
+  lastSyncedAt: string | null;
+}
+
+export interface MessagePaginationResult {
+  messages: ChatMessageItem[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface AuthSessionInfo {
+  token: string;
+  memberId: string | null;
+  role: 'member' | 'admin' | 'guest';
+  deviceId: string;
+  expiresAt: string;
 }
 
 export type VoiceRegister = 'normal' | 'vacilon' | 'risa' | 'complice' | 'serio';

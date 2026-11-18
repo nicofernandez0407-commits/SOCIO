@@ -1,9 +1,11 @@
 import { LiveServerMessage, Modality, Session } from '@google/genai';
+import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { sharedCommandEngine } from '../../../shared/commandToAction.ts';
 import type { DigitalProp, MemoryScope, SocioExpression, VoiceRegister } from '../../../shared/types.ts';
+import { verifyWaveshareSecret } from '../api/auth.ts';
 import {
   type DispatchedCharacterAction,
   getGeminiClient,
@@ -11,6 +13,7 @@ import {
   SOCIO_TOOLS,
   syncCommandEngineFromDb,
 } from '../gemini/client.ts';
+import { executeWithModelFallback, parseGeminiErrorInfo } from '../gemini/resilience.ts';
 import type { SocioDatabase } from '../memory/database.ts';
 import { buildSocioSystemInstruction, MASTER_VOCAL_INSTRUCTION } from '../personality/masterPrompt.ts';
 
@@ -25,10 +28,15 @@ interface ClientMeta {
   bargeInActive: boolean;
   isModelSpeaking: boolean;
   characterActionTriggeredInTurn: boolean;
+  turnActionExecutionId: string;
   lastCompletedOutputText: string;
   lastCompletedOutputAtMs: number;
   lastProactiveNudgeAtMs: number;
   closing: boolean;
+}
+
+function nextTurnExecId(deviceId: string): string {
+  return `live_${deviceId}_${crypto.randomUUID().slice(0, 12)}`;
 }
 
 export function buildProactivePromptCue(params: {
@@ -100,16 +108,14 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
     }
     activeSocketsByDevice.set(deviceId, clientWs);
 
-    // Optional shared secret check for physical ESP32 devices if configured
-    const expectedSecret = process.env.SOCIO_DEVICE_SHARED_SECRET;
-    if (
-      deviceKind === 'waveshare_esp32s3' &&
-      expectedSecret &&
-      expectedSecret !== 'CHANGE_ME_FOR_PRODUCTION'
-    ) {
-      const provided = req.headers['x-socio-device-secret'] || url.searchParams.get('secret');
-      if (provided !== expectedSecret) {
-        clientWs.send(JSON.stringify({ type: 'error', message: 'Dispositivo no autorizado.' }));
+    // Strict fail-closed shared secret check for physical ESP32-S3 devices
+    if (deviceKind === 'waveshare_esp32s3') {
+      const authRes = verifyWaveshareSecret(req.headers['x-socio-device-secret']);
+      if (!authRes.ok) {
+        if (activeSocketsByDevice.get(deviceId) === clientWs) {
+          activeSocketsByDevice.delete(deviceId);
+        }
+        clientWs.send(JSON.stringify({ type: 'error', message: authRes.reason || 'Dispositivo no autorizado.' }));
         clientWs.close(1008, 'Unauthorized device');
         return;
       }
@@ -129,6 +135,7 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
       bargeInActive: false,
       isModelSpeaking: false,
       characterActionTriggeredInTurn: false,
+      turnActionExecutionId: nextTurnExecId(deviceId),
       lastCompletedOutputText: '',
       lastCompletedOutputAtMs: 0,
       lastProactiveNudgeAtMs: 0,
@@ -176,9 +183,16 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
         `\n\nINSTRUCCIÓN VOCAL (OBLIGATORIA): ${MASTER_VOCAL_INSTRUCTION}` +
         historySummary;
 
-      const session = await ai.live.connect({
-        model: voiceConfig.liveModel || 'gemini-3.8-live',
-        config: {
+      const targetLiveModel = voiceConfig.liveModel || 'gemini-3.8-live';
+      const liveExec = await executeWithModelFallback({
+        models: [targetLiveModel],
+        maxAttemptsPerModel: 2,
+        baseDelayMs: 420,
+        maxTotalTimeMs: 4_500,
+        fn: (liveModel) =>
+          ai.live.connect({
+            model: liveModel,
+            config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {
             voiceConfig: {
@@ -233,6 +247,7 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
               meta.bargeInActive = false;
               meta.isModelSpeaking = false;
               meta.characterActionTriggeredInTurn = false;
+              meta.turnActionExecutionId = nextTurnExecId(meta.deviceId);
               safeSend({ type: 'interrupted' });
               meta.outputTranscriptBuf = '';
             }
@@ -254,16 +269,26 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
                 safeSend({ type: 'saved_message', message: msg });
 
                 // Deterministic voice-to-action fallback if Gemini spoke without invoking trigger_character_action
-                if (!meta.characterActionTriggeredInTurn) {
+                if (
+                  !meta.characterActionTriggeredInTurn &&
+                  !sharedCommandEngine.executor.hasExecuted(meta.turnActionExecutionId)
+                ) {
                   syncCommandEngineFromDb(db);
                   const evalRes = sharedCommandEngine.evaluateUtterance(userLine);
-                  if (evalRes.shouldExecute && evalRes.action) {
+                  if (
+                    evalRes.shouldExecute &&
+                    evalRes.action &&
+                    sharedCommandEngine.executor.tryClaimExecution(meta.turnActionExecutionId)
+                  ) {
+                    meta.characterActionTriggeredInTurn = true;
                     safeSend({
                       type: 'character_action',
                       action: {
                         eventId: evalRes.action.id,
                         objectSlug: evalRes.action.objectSlug,
                         behaviorState: evalRes.action.behaviorState,
+                        executionId: meta.turnActionExecutionId,
+                        source: 'fallback_parser',
                       },
                     });
                   }
@@ -289,6 +314,7 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
               meta.inputTranscriptBuf = '';
               meta.outputTranscriptBuf = '';
               meta.characterActionTriggeredInTurn = false;
+              meta.turnActionExecutionId = nextTurnExecId(meta.deviceId);
               safeSend({ type: 'turn_complete' });
             }
 
@@ -311,7 +337,8 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
                   'voice',
                   call.name || '',
                   (call.args as Record<string, unknown>) || {},
-                  uiStateOut
+                  uiStateOut,
+                  meta.turnActionExecutionId
                 );
                 const alreadySpokeThisTurn =
                   meta.isModelSpeaking || meta.outputTranscriptBuf.trim().length > 0;
@@ -353,7 +380,16 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
           },
           onerror: (err) => {
             console.error('Gemini Live error:', err);
-            safeSend({ type: 'error', message: 'Error de conexión con Gemini Live.' });
+            const info = parseGeminiErrorInfo(err);
+            safeSend({
+              type: 'error',
+              code: info.code ?? 503,
+              retryable: info.isTransient,
+              degradeToTextBubble: info.isTransient,
+              message: info.isTransient
+                ? info.friendlyMessage
+                : 'Error de conexión con Gemini Live. Continuamos por el botón de voz.',
+            });
           },
           onclose: () => {
             if (!meta.closing) {
@@ -361,7 +397,9 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
             }
           },
         },
+      }),
       });
+      const session = liveExec.value;
 
       if (meta.closing || activeSocketsByDevice.get(deviceId) !== clientWs) {
         try {
@@ -374,8 +412,14 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
 
       meta.session = session;
     } catch (err) {
-      const msg = (err as Error).message || 'No se pudo conectar con Gemini Live.';
-      safeSend({ type: 'error', message: msg });
+      const info = parseGeminiErrorInfo(err);
+      safeSend({
+        type: 'error',
+        code: info.code ?? 503,
+        retryable: info.isTransient,
+        degradeToTextBubble: info.isTransient,
+        message: info.friendlyMessage,
+      });
       clientWs.close(1011, 'Live init error');
       return;
     }
@@ -399,6 +443,7 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
           meta.bargeInActive = true;
           meta.isModelSpeaking = false;
           meta.characterActionTriggeredInTurn = false;
+          meta.turnActionExecutionId = nextTurnExecId(meta.deviceId);
           meta.outputTranscriptBuf = '';
           safeSend({ type: 'interrupted' });
           return;

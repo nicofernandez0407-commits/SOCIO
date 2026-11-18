@@ -425,3 +425,7 @@ export class AnimationCoupler {
     };
   }
 }
+
+export class AnimationEngine extends AnimationCoupler {}
+export class AnimationManager extends AnimationCoupler {}
+

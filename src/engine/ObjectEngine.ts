@@ -6,22 +6,133 @@ export interface SvgValidationResult {
 }
 
 const MAX_SVG_BYTES = 16 * 1024;
+const MAX_SVG_NODES = 128;
 
-const FORBIDDEN_SVG_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
-  { pattern: /<script\b/i, reason: 'Contiene etiqueta <script> prohibida' },
-  { pattern: /javascript\s*:/i, reason: 'Contiene URI javascript: prohibida' },
-  { pattern: /\bon[a-z]+\s*=/i, reason: 'Contiene manejadores de eventos inline' },
-  { pattern: /<foreignObject\b/i, reason: 'Contiene <foreignObject> incompatible' },
-  { pattern: /https?:\/\//i, reason: 'Contiene referencias externas no autorizadas' },
-  { pattern: /\bxlink:href\b|\bhref\s*=/i, reason: 'Contiene atributos href externos' },
-  { pattern: /<filter\b|<fe[A-Za-z]+\b/i, reason: 'Contiene filtros SVG costosos para ESP32-S3' },
-  { pattern: /<(linear|radial)Gradient\b/i, reason: 'Contiene degradados incompatibles con la estética plana' },
-  { pattern: /<image\b|<iframe\b|<object\b|<embed\b/i, reason: 'Contiene elementos embebidos no autorizados' },
-];
+const ALLOWED_SVG_TAGS = new Set([
+  'svg',
+  'g',
+  'path',
+  'rect',
+  'circle',
+  'ellipse',
+  'polygon',
+  'polyline',
+  'line',
+]);
+
+const ALLOWED_SVG_ATTRS = new Set([
+  'xmlns',
+  'viewbox',
+  'width',
+  'height',
+  'x',
+  'y',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'cx',
+  'cy',
+  'r',
+  'rx',
+  'ry',
+  'd',
+  'points',
+  'fill',
+  'fill-opacity',
+  'stroke',
+  'stroke-width',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'stroke-dasharray',
+  'stroke-opacity',
+  'opacity',
+  'transform',
+  'overflow',
+]);
 
 /**
- * Validates any built-in or AI-generated SVG object against security,
- * performance, aesthetic, and proportion constraints.
+ * Parses attributes of an opening XML tag with strict validation.
+ * Rejects unquoted attribute values, event handlers (`on*`), `style`, `href`,
+ * `xlink:href`, `url(...)`, `javascript:`, `data:`, and external HTTP(S) URIs.
+ */
+function validateXmlAttributes(rawAttrStr: string, tagName: string): SvgValidationResult {
+  let i = 0;
+  const len = rawAttrStr.length;
+
+  while (i < len) {
+    while (i < len && /\s/.test(rawAttrStr[i])) i++;
+    if (i >= len) break;
+
+    const nameStart = i;
+    while (i < len && /[a-zA-Z0-9_:-]/.test(rawAttrStr[i])) i++;
+    const rawName = rawAttrStr.slice(nameStart, i);
+    if (!rawName) {
+      return { valid: false, reason: `Sintaxis de atributo inválida en <${tagName}>` };
+    }
+    const attrName = rawName.toLowerCase();
+
+    if (attrName.startsWith('on')) {
+      return { valid: false, reason: `Manejador de evento prohibido (${rawName})` };
+    }
+    if (!ALLOWED_SVG_ATTRS.has(attrName)) {
+      return { valid: false, reason: `Atributo SVG no permitido: ${rawName}` };
+    }
+
+    while (i < len && /\s/.test(rawAttrStr[i])) i++;
+    if (rawAttrStr[i] !== '=') {
+      return { valid: false, reason: `Atributo sin valor explícito: ${rawName}` };
+    }
+    i++; // consume '='
+    while (i < len && /\s/.test(rawAttrStr[i])) i++;
+
+    const quote = rawAttrStr[i];
+    if (quote !== '"' && quote !== "'") {
+      return { valid: false, reason: `Valor sin comillas en atributo ${rawName}` };
+    }
+    i++; // consume opening quote
+
+    const valStart = i;
+    while (i < len && rawAttrStr[i] !== quote) i++;
+    if (i >= len) {
+      return { valid: false, reason: `Comilla sin cerrar en atributo ${rawName}` };
+    }
+    const attrVal = rawAttrStr.slice(valStart, i);
+    i++; // consume closing quote
+
+    const lowerVal = attrVal.toLowerCase().trim();
+    if (attrName === 'xmlns') {
+      if (tagName !== 'svg' || attrVal !== 'http://www.w3.org/2000/svg') {
+        return { valid: false, reason: 'Namespace xmlns inválido en SVG' };
+      }
+      continue;
+    }
+
+    if (
+      lowerVal.includes('javascript:') ||
+      lowerVal.includes('data:') ||
+      lowerVal.includes('http://') ||
+      lowerVal.includes('https://') ||
+      lowerVal.includes('url(') ||
+      lowerVal.includes('expression(')
+    ) {
+      return { valid: false, reason: `Valor inseguro o referencia externa en ${rawName}` };
+    }
+
+    if (attrName === 'd' && attrVal.length > 2048) {
+      return { valid: false, reason: 'Ruta <path d=...> excesivamente larga' };
+    }
+    if (attrName === 'transform' && !/^(translate|rotate|scale)\([^()]+\)(\s+(translate|rotate|scale)\([^()]+\))*$/i.test(lowerVal)) {
+      return { valid: false, reason: 'Transformación SVG no permitida' };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Validates any built-in or AI-generated SVG object using genuine XML tokenization
+ * + strict tag & attribute allowlists + proportion & node count limits.
  */
 export function validateSafeSvg(svgMarkup: string): SvgValidationResult {
   if (typeof svgMarkup !== 'string' || svgMarkup.trim().length === 0) {
@@ -32,51 +143,104 @@ export function validateSafeSvg(svgMarkup: string): SvgValidationResult {
   }
 
   const trimmed = svgMarkup.trim();
-  if (!/^<svg\b[^>]*>[\s\S]*<\/svg>$/i.test(trimmed)) {
-    return { valid: false, reason: 'Raíz SVG inválida' };
+  if (/<!--|<!\[CDATA\[|<!DOCTYPE|<\?xml/i.test(trimmed)) {
+    return { valid: false, reason: 'Contiene directivas XML/comentarios no permitidos' };
   }
 
-  for (const rule of FORBIDDEN_SVG_PATTERNS) {
-    // Allow standard W3C SVG namespace declaration while rejecting all external URLs
-    const sample =
-      rule.pattern.source === 'https?:\\/\\/'
-        ? trimmed.replace(/xmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/gi, '')
-        : trimmed;
-    if (rule.pattern.test(sample)) {
-      return { valid: false, reason: rule.reason };
+  const stack: string[] = [];
+  let nodeCount = 0;
+  let rootSeen = false;
+  let rootViewBox: string | null = null;
+  let pos = 0;
+
+  while (pos < trimmed.length) {
+    const lt = trimmed.indexOf('<', pos);
+    if (lt < 0) {
+      const trailing = trimmed.slice(pos).trim();
+      if (trailing.length > 0) {
+        return { valid: false, reason: 'Contenido textual fuera de nodos SVG' };
+      }
+      break;
+    }
+
+    const between = trimmed.slice(pos, lt).trim();
+    if (between.length > 0) {
+      return { valid: false, reason: 'Texto arbitrario no permitido dentro del SVG' };
+    }
+
+    const gt = trimmed.indexOf('>', lt + 1);
+    if (gt < 0) {
+      return { valid: false, reason: 'Etiqueta XML malformada sin cierre ">"' };
+    }
+
+    const rawTag = trimmed.slice(lt + 1, gt).trim();
+    pos = gt + 1;
+
+    if (!rawTag) {
+      return { valid: false, reason: 'Etiqueta XML vacía <>' };
+    }
+
+    if (rawTag.startsWith('/')) {
+      const closeName = rawTag.slice(1).trim().toLowerCase();
+      const expected = stack.pop();
+      if (!expected || expected !== closeName) {
+        return { valid: false, reason: `Cierre XML inesperado: </${closeName}>` };
+      }
+      continue;
+    }
+
+    const selfClosing = rawTag.endsWith('/');
+    const innerTag = selfClosing ? rawTag.slice(0, -1).trim() : rawTag;
+    const spaceIdx = innerTag.search(/\s/);
+    const tagName = (spaceIdx < 0 ? innerTag : innerTag.slice(0, spaceIdx)).toLowerCase();
+    const attrStr = spaceIdx < 0 ? '' : innerTag.slice(spaceIdx + 1);
+
+    if (!ALLOWED_SVG_TAGS.has(tagName)) {
+      return { valid: false, reason: `Etiqueta SVG no permitida: <${tagName}>` };
+    }
+
+    nodeCount += 1;
+    if (nodeCount > MAX_SVG_NODES) {
+      return { valid: false, reason: `Demasiados nodos SVG (máx. ${MAX_SVG_NODES})` };
+    }
+
+    if (!rootSeen) {
+      if (tagName !== 'svg') {
+        return { valid: false, reason: 'El nodo raíz debe ser <svg>' };
+      }
+      rootSeen = true;
+      const vbMatch = attrStr.match(/\bviewBox\s*=\s*["']\s*([^"']+)\s*["']/i);
+      rootViewBox = vbMatch ? vbMatch[1].trim() : null;
+    } else if (tagName === 'svg') {
+      return { valid: false, reason: 'No se permiten <svg> anidados' };
+    } else if (stack.length === 0) {
+      return { valid: false, reason: 'Múltiples elementos raíz XML no permitidos' };
+    }
+
+    const attrCheck = validateXmlAttributes(attrStr, tagName);
+    if (!attrCheck.valid) {
+      return attrCheck;
+    }
+
+    if (!selfClosing) {
+      stack.push(tagName);
     }
   }
 
-  const viewBoxMatch = trimmed.match(/viewBox\s*=\s*["']\s*([^"']+)\s*["']/i);
-  if (!viewBoxMatch) {
+  if (!rootSeen || stack.length !== 0) {
+    return { valid: false, reason: 'Estructura XML SVG incompleta o sin cerrar' };
+  }
+
+  if (!rootViewBox) {
     return { valid: false, reason: 'Falta viewBox obligatorio en el SVG' };
   }
-  const parts = viewBoxMatch[1].trim().split(/[\s,]+/).map(Number);
+  const parts = rootViewBox.split(/[\s,]+/).map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
     return { valid: false, reason: 'viewBox malformado' };
   }
   const [, , w, h] = parts;
   if (w <= 0 || h <= 0 || w > 1200 || h > 1200) {
     return { valid: false, reason: 'Dimensiones desproporcionadas en viewBox' };
-  }
-
-  const allowedTags = new Set([
-    'svg',
-    'g',
-    'path',
-    'rect',
-    'circle',
-    'ellipse',
-    'polygon',
-    'polyline',
-    'line',
-  ]);
-  const tagMatches = trimmed.matchAll(/<\/?([a-zA-Z0-9:-]+)/g);
-  for (const m of tagMatches) {
-    const tag = m[1].toLowerCase();
-    if (!allowedTags.has(tag)) {
-      return { valid: false, reason: `Etiqueta SVG no permitida: <${tag}>` };
-    }
   }
 
   return { valid: true };

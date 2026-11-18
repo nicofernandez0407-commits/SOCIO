@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { sharedCommandEngine } from '../../../shared/commandToAction.ts';
 import type {
   DeclarativeAnimationSpec,
@@ -14,14 +14,96 @@ import { validateSafeSvg } from '../../../src/engine/ObjectEngine.ts';
 import {
   generateEmbedding,
   generateSocioTextTurn,
+  generateSocioVoiceTurn,
   synthesizeSocioSpeech,
 } from '../gemini/client.ts';
+import { parseGeminiErrorInfo, SocioGeminiUnavailableError } from '../gemini/resilience.ts';
 import type { SocioDatabase } from '../memory/database.ts';
+import {
+  createSessionToken,
+  extractBearerToken,
+  isWaveshareSecretConfigured,
+  type VerifiedSessionPayload,
+  verifySessionToken,
+  verifyWaveshareSecret,
+} from './auth.ts';
 
 const apiLearner = new AnimationLearningEngine();
 
-export function createApiRouter(db: SocioDatabase) {
+const ALLOWED_VOICE_MIME_TYPES = new Set([
+  'audio/wav',
+  'audio/wave',
+  'audio/x-wav',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/flac',
+]);
+
+export interface ApiRouterDeps {
+  generateTextTurn?: typeof generateSocioTextTurn;
+  generateVoiceTurn?: typeof generateSocioVoiceTurn;
+  synthesizeSpeech?: typeof synthesizeSocioSpeech;
+}
+
+interface AuthedRequest extends Request {
+  socioSession?: VerifiedSessionPayload;
+}
+
+function sendGeminiRouteError(res: Response, err: unknown, fallbackMessage: string) {
+  if (err instanceof SocioGeminiUnavailableError) {
+    res.status(err.httpStatus || 503).json({
+      error: err.userMessage,
+      code: err.httpStatus || 503,
+      retryable: true,
+      attemptedModels: err.attemptedModels,
+    });
+    return;
+  }
+  const info = parseGeminiErrorInfo(err);
+  if (info.isTransient) {
+    res.status(503).json({
+      error: info.friendlyMessage,
+      code: info.code ?? 503,
+      retryable: true,
+    });
+    return;
+  }
+  res.status(500).json({
+    error: info.friendlyMessage || fallbackMessage,
+    code: info.code ?? 500,
+    retryable: false,
+  });
+}
+
+export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
   const router = express.Router();
+  const runTextTurn = deps?.generateTextTurn ?? generateSocioTextTurn;
+  const runVoiceTurn = deps?.generateVoiceTurn ?? generateSocioVoiceTurn;
+  const runSynthesizeSpeech = deps?.synthesizeSpeech ?? synthesizeSocioSpeech;
+
+  router.use((req: AuthedRequest, res: Response, next: NextFunction) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      next();
+      return;
+    }
+    const verified = verifySessionToken(token);
+    if (!verified.valid) {
+      res.status(401).json({ error: verified.reason });
+      return;
+    }
+    req.socioSession = verified.payload;
+    next();
+  });
+
+  const canAccessMemberPrivateScope = (req: AuthedRequest, targetMemberId: string | null): boolean => {
+    if (!req.socioSession) return true;
+    if (req.socioSession.role === 'admin') return true;
+    if (!targetMemberId) return true;
+    return req.socioSession.memberId === targetMemberId;
+  };
 
   router.get('/health', (_req, res) => {
     const members = db.listMembers();
@@ -29,26 +111,84 @@ export function createApiRouter(db: SocioDatabase) {
     res.json({
       ok: true,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      waveshareAuthConfigured: isWaveshareSecretConfigured(),
+      storageMode: db.getStorageMode(),
+      supabase: db.getSupabaseStatus(),
       membersCount: members.length,
       devicesCount: devices.length,
       timestamp: new Date().toISOString(),
     });
   });
 
-  router.get('/state', (req, res) => {
+  router.post('/session', async (req: AuthedRequest, res) => {
+    const { memberId, deviceId } = req.body || {};
+    const requestedMemberId = typeof memberId === 'string' && memberId.trim() ? memberId.trim() : null;
+    const resolvedDeviceId =
+      typeof deviceId === 'string' && deviceId.trim() ? deviceId.trim() : 'web_session';
+
+    let role: 'member' | 'admin' | 'guest' = 'guest';
+    if (requestedMemberId) {
+      const member = db.getMember(requestedMemberId);
+      if (!member) {
+        res.status(404).json({ error: 'Colega no encontrado.' });
+        return;
+      }
+      role = member.role;
+    }
+
+    const session = createSessionToken({
+      memberId: requestedMemberId,
+      role,
+      deviceId: resolvedDeviceId,
+    });
+    res.json({ session });
+  });
+
+  router.post('/sync/retry', async (_req, res) => {
+    const supabase = await db.retryFailedSyncs();
+    res.json({ ok: true, supabase });
+  });
+
+  router.get('/state', (req: AuthedRequest, res) => {
     const memberId = typeof req.query.memberId === 'string' && req.query.memberId ? req.query.memberId : null;
     const scope: MemoryScope = req.query.scope === 'private' && memberId ? 'private' : 'collective';
+    if (scope === 'private' && !canAccessMemberPrivateScope(req, memberId)) {
+      res.status(403).json({ error: 'No autorizado a leer la conversación privada de otro colega.' });
+      return;
+    }
     const convId = db.getOrCreateConversation(memberId, scope);
+    const page = db.getMessagesPage(convId, { limit: 40 });
 
     res.json({
       personality: db.getPersonalityConfig(),
       voice: db.getVoiceConfig(),
       members: db.listMembers(),
       devices: db.listDevices(),
-      messages: db.getRecentMessages(convId, 40),
-      pendingMemories: db.listPendingMemories(memberId),
+      messages: page.messages,
+      messagesPagination: {
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+      },
+      pendingMemories: canAccessMemberPrivateScope(req, memberId) ? db.listPendingMemories(memberId) : [],
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      storageMode: db.getStorageMode(),
+      supabase: db.getSupabaseStatus(),
     });
+  });
+
+  router.get('/messages', (req: AuthedRequest, res) => {
+    const memberId = typeof req.query.memberId === 'string' && req.query.memberId ? req.query.memberId : null;
+    const scope: MemoryScope = req.query.scope === 'private' && memberId ? 'private' : 'collective';
+    if (scope === 'private' && !canAccessMemberPrivateScope(req, memberId)) {
+      res.status(403).json({ error: 'No autorizado a leer la conversación privada de otro colega.' });
+      return;
+    }
+    const before = typeof req.query.before === 'string' && req.query.before.trim() ? req.query.before.trim() : null;
+    const rawLimit = Number(req.query.limit ?? 30);
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 30;
+    const convId = db.getOrCreateConversation(memberId, scope);
+    const result = db.getMessagesPage(convId, { before, limit });
+    res.json(result);
   });
 
   // Members
@@ -56,10 +196,14 @@ export function createApiRouter(db: SocioDatabase) {
     res.json({ members: db.listMembers() });
   });
 
-  router.post('/members', (req, res) => {
+  router.post('/members', async (req: AuthedRequest, res) => {
     const { displayName, nickname, bio, role } = req.body || {};
     if (!displayName || typeof displayName !== 'string' || !displayName.trim()) {
       res.status(400).json({ error: 'El nombre del colega es obligatorio.' });
+      return;
+    }
+    if (role === 'admin' && req.socioSession && req.socioSession.role !== 'admin') {
+      res.status(403).json({ error: 'Solo un administrador puede crear otro perfil administrador.' });
       return;
     }
     const member = db.createMember({
@@ -68,23 +212,39 @@ export function createApiRouter(db: SocioDatabase) {
       bio: typeof bio === 'string' ? bio : '',
       role: role === 'admin' ? 'admin' : 'member',
     });
+    await db.flush();
     res.status(201).json({ member });
   });
 
-  router.delete('/members/:id', (req, res) => {
+  router.delete('/members/:id', async (req: AuthedRequest, res) => {
+    if (
+      req.socioSession &&
+      req.socioSession.role !== 'admin' &&
+      req.socioSession.memberId !== req.params.id
+    ) {
+      res.status(403).json({ error: 'No autorizado para eliminar a otro colega.' });
+      return;
+    }
     const removed = db.removeMember(req.params.id);
     if (!removed) {
       res.status(404).json({ error: 'Colega no encontrado.' });
       return;
     }
+    await db.flush();
     res.json({ ok: true });
   });
 
   // Memories
-  router.get('/memories', (req, res) => {
+  router.get('/memories', (req: AuthedRequest, res) => {
     const memberId = typeof req.query.memberId === 'string' && req.query.memberId ? req.query.memberId : null;
     const scope = req.query.scope === 'collective' || req.query.scope === 'private' ? req.query.scope : undefined;
-    res.json({ memories: db.listAuthorizedMemories(memberId, scope) });
+    if (scope === 'private' && !canAccessMemberPrivateScope(req, memberId)) {
+      res.status(403).json({ error: 'No autorizado para consultar memoria privada de otro colega.' });
+      return;
+    }
+    const effectiveMember =
+      req.socioSession && req.socioSession.role !== 'admin' ? req.socioSession.memberId : memberId;
+    res.json({ memories: db.listAuthorizedMemories(effectiveMember, scope) });
   });
 
   router.post('/memories', async (req, res) => {
@@ -107,6 +267,7 @@ export function createApiRouter(db: SocioDatabase) {
         embedding,
         origin: origin === 'voice' || origin === 'text' ? origin : 'manual',
       });
+      await db.flush();
       res.status(201).json({ memory });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -133,28 +294,32 @@ export function createApiRouter(db: SocioDatabase) {
     }
   });
 
-  router.patch('/memories/:id', (req, res) => {
+  router.patch('/memories/:id', async (req: AuthedRequest, res) => {
     try {
       const { memberId, title, content, scope } = req.body || {};
-      const updated = db.updateMemory(req.params.id, memberId || null, { title, content, scope });
+      const actorMemberId = req.socioSession ? req.socioSession.memberId : (memberId || null);
+      const updated = db.updateMemory(req.params.id, actorMemberId, { title, content, scope });
       if (!updated) {
         res.status(404).json({ error: 'Recuerdo no encontrado.' });
         return;
       }
+      await db.flush();
       res.json({ memory: updated });
     } catch (err) {
       res.status(403).json({ error: (err as Error).message });
     }
   });
 
-  router.delete('/memories/:id', (req, res) => {
+  router.delete('/memories/:id', async (req: AuthedRequest, res) => {
     try {
-      const memberId = typeof req.query.memberId === 'string' ? req.query.memberId : null;
-      const ok = db.forgetMemory(req.params.id, memberId);
+      const qMemberId = typeof req.query.memberId === 'string' ? req.query.memberId : null;
+      const actorMemberId = req.socioSession ? req.socioSession.memberId : qMemberId;
+      const ok = db.forgetMemory(req.params.id, actorMemberId);
       if (!ok) {
         res.status(404).json({ error: 'Recuerdo no encontrado.' });
         return;
       }
+      await db.flush();
       res.json({ ok: true });
     } catch (err) {
       res.status(403).json({ error: (err as Error).message });
@@ -162,8 +327,12 @@ export function createApiRouter(db: SocioDatabase) {
   });
 
   // Pending Memories Confirmation
-  router.get('/pending-memories', (req, res) => {
-    const memberId = typeof req.query.memberId === 'string' ? req.query.memberId : null;
+  router.get('/pending-memories', (req: AuthedRequest, res) => {
+    const memberId = typeof req.query.memberId === 'string' && req.query.memberId ? req.query.memberId : null;
+    if (!canAccessMemberPrivateScope(req, memberId)) {
+      res.status(403).json({ error: 'No autorizado para leer recuerdos pendientes de otro colega.' });
+      return;
+    }
     res.json({ pending: db.listPendingMemories(memberId) });
   });
 
@@ -174,11 +343,10 @@ export function createApiRouter(db: SocioDatabase) {
       if (approve && resolved) {
         const embedding = await generateEmbedding(`${resolved.title}: ${resolved.content}`);
         if (embedding.length > 0) {
-          db.db
-            .prepare(`UPDATE memories SET embedding_json = ? WHERE id = ?`)
-            .run(JSON.stringify(embedding), resolved.id);
+          db.updateMemoryEmbedding(resolved.id, embedding);
         }
       }
+      await db.flush();
       res.json({ ok: true, memory: resolved });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -186,13 +354,15 @@ export function createApiRouter(db: SocioDatabase) {
   });
 
   // Personality & Voice Config
-  router.patch('/config/personality', (req, res) => {
+  router.patch('/config/personality', async (req, res) => {
     const updated = db.updatePersonalityConfig(req.body || {});
+    await db.flush();
     res.json({ personality: updated });
   });
 
-  router.patch('/config/voice', (req, res) => {
+  router.patch('/config/voice', async (req, res) => {
     const updated = db.updateVoiceConfig(req.body || {});
+    await db.flush();
     res.json({ voice: updated });
   });
 
@@ -210,7 +380,7 @@ export function createApiRouter(db: SocioDatabase) {
         db.claimAudioOutputDevice(String(deviceId));
       }
 
-      const result = await generateSocioTextTurn({
+      const result = await runTextTurn({
         db,
         memberId: typeof memberId === 'string' && memberId ? memberId : null,
         deviceId: typeof deviceId === 'string' ? deviceId : null,
@@ -221,6 +391,8 @@ export function createApiRouter(db: SocioDatabase) {
 
       let audio: { wavBase64: string; mimeType: string; latencyMs: number } | null = null;
       let ttsWarning: string | null = null;
+      let audioDegraded = false;
+      let degradedReason: 'tts_unavailable' | null = null;
       if (withAudio) {
         try {
           const voiceCfg = db.getVoiceConfig();
@@ -228,27 +400,135 @@ export function createApiRouter(db: SocioDatabase) {
             voiceCfg.ttsModel === 'gemini-3.8-flash-tts'
               ? 'gemini-3.8-flash-tts'
               : 'gemini-3.8-flash-lite-tts';
-          audio = await synthesizeSocioSpeech({
+          audio = await runSynthesizeSpeech({
             text: result.message.text,
             model: ttsModel,
             voiceName: voiceCfg.voiceName,
             register: result.register,
           });
         } catch (ttsErr) {
-          console.warn('Optional TTS failed, returning text reply:', (ttsErr as Error).message);
-          ttsWarning = (ttsErr as Error).message;
+          const info = parseGeminiErrorInfo(ttsErr);
+          console.warn('Optional TTS failed, returning text reply:', info.rawMessage || (ttsErr as Error).message);
+          ttsWarning = info.friendlyMessage;
+          audioDegraded = true;
+          degradedReason = 'tts_unavailable';
         }
       }
+
+      await db.flush();
 
       res.json({
         ...result,
         audio,
+        audioDegraded,
+        degradedReason,
         ttsWarning,
         pendingMemories: db.listPendingMemories(memberId || null),
       });
     } catch (err) {
       console.error('Chat error:', err);
-      res.status(500).json({ error: (err as Error).message || 'Error al hablar con Gemini.' });
+      sendGeminiRouteError(res, err, 'Error al hablar con Gemini.');
+    }
+  });
+
+  // Push-to-talk / Serverless HTTP Voice Turn (works identically on Vercel HTTPS and local server)
+  router.post('/voice-turn', async (req: AuthedRequest, res) => {
+    try {
+      const { memberId, deviceId, scope, audioBase64, mimeType, register, withAudio } = req.body || {};
+      if (!audioBase64 || typeof audioBase64 !== 'string' || !audioBase64.trim()) {
+        res.status(400).json({ error: 'Falta el audio grabado para procesar.' });
+        return;
+      }
+      if (audioBase64.length > 8 * 1024 * 1024) {
+        res.status(413).json({ error: 'El audio grabado es demasiado largo. Intenta un mensaje más corto.' });
+        return;
+      }
+
+      const cleanMime = String(mimeType || 'audio/wav')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (!ALLOWED_VOICE_MIME_TYPES.has(cleanMime)) {
+        res.status(400).json({ error: `Formato de audio no admitido: ${cleanMime}` });
+        return;
+      }
+
+      const resolvedMemberId =
+        typeof memberId === 'string' && memberId.trim() ? memberId.trim() : null;
+      const resolvedScope: MemoryScope =
+        scope === 'private' && resolvedMemberId ? 'private' : 'collective';
+
+      if (resolvedScope === 'private' && !canAccessMemberPrivateScope(req, resolvedMemberId)) {
+        res.status(403).json({ error: 'No autorizado a usar memoria privada de otro colega.' });
+        return;
+      }
+
+      if (deviceId) {
+        db.claimAudioOutputDevice(String(deviceId));
+      }
+
+      const result = await runVoiceTurn({
+        db,
+        memberId: resolvedMemberId,
+        deviceId: typeof deviceId === 'string' ? deviceId : null,
+        scope: resolvedScope,
+        audioBase64: audioBase64.trim(),
+        mimeType: cleanMime,
+        register: register as VoiceRegister | undefined,
+      });
+
+      if (result.silent) {
+        await db.flush();
+        res.json({
+          silent: true,
+          transcript: '',
+          audio: null,
+          audioDegraded: false,
+          degradedReason: null,
+          ttsWarning: null,
+        });
+        return;
+      }
+
+      let audio: { wavBase64: string; mimeType: string; latencyMs: number } | null = null;
+      let ttsWarning: string | null = null;
+      let audioDegraded = false;
+      let degradedReason: 'tts_unavailable' | null = null;
+      if (withAudio !== false) {
+        try {
+          const voiceCfg = db.getVoiceConfig();
+          const ttsModel =
+            voiceCfg.ttsModel === 'gemini-3.8-flash-tts'
+              ? 'gemini-3.8-flash-tts'
+              : 'gemini-3.8-flash-lite-tts';
+          audio = await runSynthesizeSpeech({
+            text: result.message.text,
+            model: ttsModel,
+            voiceName: voiceCfg.voiceName,
+            register: result.register,
+          });
+        } catch (ttsErr) {
+          const info = parseGeminiErrorInfo(ttsErr);
+          console.warn('Voice-turn TTS failed, returning text reply:', info.rawMessage || (ttsErr as Error).message);
+          ttsWarning = info.friendlyMessage;
+          audioDegraded = true;
+          degradedReason = 'tts_unavailable';
+        }
+      }
+
+      await db.flush();
+
+      res.json({
+        ...result,
+        audio,
+        audioDegraded,
+        degradedReason,
+        ttsWarning,
+        pendingMemories: db.listPendingMemories(resolvedMemberId),
+      });
+    } catch (err) {
+      console.error('Voice turn error:', err);
+      sendGeminiRouteError(res, err, 'Error procesando el audio con Gemini.');
     }
   });
 
@@ -265,7 +545,7 @@ export function createApiRouter(db: SocioDatabase) {
         model === 'gemini-3.8-flash-tts' ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
       const selectedVoice = (voiceName as GeminiVoiceName) || voiceCfg.voiceName || 'Charon';
 
-      const speech = await synthesizeSocioSpeech({
+      const speech = await runSynthesizeSpeech({
         text: text.trim(),
         model: selectedModel,
         voiceName: selectedVoice,
@@ -279,28 +559,37 @@ export function createApiRouter(db: SocioDatabase) {
       });
     } catch (err) {
       console.error('TTS error:', err);
-      res.status(500).json({ error: (err as Error).message || 'Error al generar voz con Gemini TTS.' });
+      sendGeminiRouteError(res, err, 'Error al generar voz con Gemini TTS.');
     }
   });
 
   // Device Registry & Audio Output Lock
-  router.post('/devices/register', (req, res) => {
+  router.post('/devices/register', async (req, res) => {
     const { id, name, kind, firmwareVersion } = req.body || {};
     if (!id || !name || !kind) {
       res.status(400).json({ error: 'id, name y kind son obligatorios.' });
       return;
     }
+    if (kind === 'waveshare_esp32s3') {
+      const authRes = verifyWaveshareSecret(req.headers['x-socio-device-secret']);
+      if (!authRes.ok) {
+        res.status(401).json({ error: authRes.reason || 'Dispositivo Waveshare no autorizado.' });
+        return;
+      }
+    }
     const device = db.registerDevice({ id, name, kind, firmwareVersion });
+    await db.flush();
     res.json({ device, devices: db.listDevices() });
   });
 
-  router.post('/devices/claim-audio', (req, res) => {
+  router.post('/devices/claim-audio', async (req, res) => {
     const { deviceId } = req.body || {};
     if (!deviceId) {
       res.status(400).json({ error: 'deviceId requerido.' });
       return;
     }
     db.claimAudioOutputDevice(String(deviceId));
+    await db.flush();
     res.json({ ok: true, devices: db.listDevices() });
   });
 
@@ -313,7 +602,7 @@ export function createApiRouter(db: SocioDatabase) {
     });
   });
 
-  router.post('/library/objects', (req, res) => {
+  router.post('/library/objects', async (req, res) => {
     const { slug, name, svgMarkup, anchorX, anchorY, defaultScale, gripStyle, origin } = req.body || {};
     if (!slug || typeof slug !== 'string' || !svgMarkup || typeof svgMarkup !== 'string') {
       res.status(400).json({ error: 'slug y svgMarkup son obligatorios.' });
@@ -344,10 +633,11 @@ export function createApiRouter(db: SocioDatabase) {
       gripStyle: (gripStyle as HandGripStyle) || 'point',
       origin: origin === 'builtin' ? 'builtin' : 'ai_generated',
     });
+    await db.flush();
     res.status(201).json({ object: saved });
   });
 
-  router.post('/library/animations', (req, res) => {
+  router.post('/library/animations', async (req, res) => {
     const body = req.body || {};
     const rawSlug = typeof body.slug === 'string' ? body.slug : '';
     const cleanSlug = rawSlug
@@ -414,16 +704,18 @@ export function createApiRouter(db: SocioDatabase) {
     });
 
     sharedCommandEngine.registerDynamicAction(saved);
+    await db.flush();
     res.status(201).json({ animation: saved, stepsCompleted: report.stepsCompleted });
   });
 
-  router.post('/library/animations/:slug/diagnostic', (req, res) => {
+  router.post('/library/animations/:slug/diagnostic', async (req, res) => {
     const slug = req.params.slug;
     const { success, details } = req.body || {};
     const result = db.recordAnimationDiagnostic(slug, Boolean(success), typeof details === 'string' ? details : '');
     if (result.retired) {
       sharedCommandEngine.unregisterAction(slug);
     }
+    await db.flush();
     res.json({ ok: true, slug, retired: result.retired });
   });
 

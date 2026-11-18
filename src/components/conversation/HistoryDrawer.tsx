@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Lock, Send, Users, Volume2, X } from 'lucide-react';
 import type { ChatMessageItem, MemoryScope } from '../../../shared/types.ts';
+import { SocioIcon } from '../icons/SocioIcons.tsx';
 
 interface HistoryDrawerProps {
   open: boolean;
@@ -13,6 +13,9 @@ interface HistoryDrawerProps {
   onSendText?: (text: string) => Promise<void>;
   sendingText?: boolean;
   isOnline?: boolean;
+  hasMoreMessages?: boolean;
+  loadingMoreMessages?: boolean;
+  onLoadOlderMessages?: () => Promise<void>;
 }
 
 export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
@@ -26,6 +29,9 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   onSendText,
   sendingText = false,
   isOnline = true,
+  hasMoreMessages = false,
+  loadingMoreMessages = false,
+  onLoadOlderMessages,
 }) => {
   const [draft, setDraft] = useState('');
 
@@ -53,7 +59,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-neutral-400 hover:bg-white/5 hover:text-white"
             aria-label="Cerrar historial"
           >
-            <X className="w-5 h-5" />
+            <SocioIcon name="close" size={20} />
           </button>
         </div>
 
@@ -66,7 +72,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               scope === 'collective' ? 'bg-[#FF7900] text-[#080808] font-semibold' : 'text-neutral-400 hover:text-white'
             }`}
           >
-            <Users className="w-3.5 h-3.5" />
+            <SocioIcon name="users" size={14} />
             Sala del grupo
           </button>
           <button
@@ -81,12 +87,26 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                   : 'text-neutral-400 hover:text-white'
             }`}
           >
-            <Lock className="w-3.5 h-3.5" />
+            <SocioIcon name="lock" size={14} />
             Charla privada
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+          {hasMoreMessages && onLoadOlderMessages && (
+            <div className="flex justify-center pb-1">
+              <button
+                type="button"
+                disabled={loadingMoreMessages}
+                onClick={() => void onLoadOlderMessages()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#171717] px-3 py-1.5 text-xs font-medium text-neutral-300 hover:border-[#FF7900]/60 hover:text-white disabled:opacity-50"
+              >
+                <SocioIcon name="history_more" size={14} className="text-[#FF7900]" />
+                {loadingMoreMessages ? 'Cargando anteriores...' : 'Cargar mensajes anteriores'}
+              </button>
+            </div>
+          )}
+
           {messages.length === 0 ? (
             <div className="py-12 text-center text-sm text-neutral-500">
               Todavía no habéis soltado prenda por aquí. Toca la cara de SOCIO o escribe abajo.
@@ -113,7 +133,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                         className="text-neutral-400 hover:text-[#FF7900]"
                         aria-label="Reproducir respuesta"
                       >
-                        <Volume2 className="w-3.5 h-3.5" />
+                        <SocioIcon name="speaker" size={14} />
                       </button>
                     )}
                     <span className="font-mono-tabular">
@@ -146,7 +166,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#FF7900] text-[#080808] hover:bg-[#ff8a24] disabled:opacity-40 shrink-0"
               aria-label="Enviar mensaje"
             >
-              <Send className="w-4 h-4" />
+              <SocioIcon name="send" size={16} />
             </button>
           </form>
         )}

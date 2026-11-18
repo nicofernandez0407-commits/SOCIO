@@ -13,15 +13,37 @@ import type {
   MemoryCategorySlug,
   MemoryItem,
   MemoryScope,
+  MessagePaginationResult,
   ObjectAssetRecord,
   PendingMemoryItem,
   PersonalityConfigState,
+  SyncQueueStatus,
   VoiceConfigState,
   VoiceRegister,
 } from '../../../shared/types.ts';
 import { MASTER_VOCAL_INSTRUCTION } from '../personality/masterPrompt.ts';
+import {
+  createSupabaseAdminClient,
+  type SupabaseHydrationSnapshot,
+  type SupabaseMinimalClient,
+  SupabasePersistenceAdapter,
+} from './supabaseSync.ts';
 
-const DEFAULT_DB_PATH = process.env.SOCIO_DB_PATH || './data/socio.db';
+export function resolveDefaultDbPath(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.SOCIO_DB_PATH?.trim()) {
+    return env.SOCIO_DB_PATH.trim();
+  }
+  if (env.VERCEL || env.AWS_LAMBDA_FUNCTION_NAME) {
+    return '/tmp/socio.db';
+  }
+  return './data/socio.db';
+}
+
+function toIsoString(val: unknown, fallback = new Date().toISOString()): string {
+  if (!val) return fallback;
+  const d = new Date(String(val));
+  return Number.isNaN(d.getTime()) ? String(val) : d.toISOString();
+}
 
 export function cosineSimilarity(a: number[], b: number[]): number {
   if (a.length === 0 || b.length === 0 || a.length !== b.length) return 0;
@@ -41,12 +63,22 @@ export class SocioDatabase {
   public db: Database.Database;
   public readonly defaultGroupId = 'group_principal';
   private activeAudioDeviceIdCache: string | null = null;
+  private supabase: SupabasePersistenceAdapter | null = null;
 
-  constructor(dbPath: string = DEFAULT_DB_PATH) {
+  constructor(
+    dbPath: string = resolveDefaultDbPath(),
+    opts?: { supabaseClient?: SupabaseMinimalClient | null }
+  ) {
     if (dbPath !== ':memory:') {
       const resolved = path.resolve(process.cwd(), dbPath);
-      fs.mkdirSync(path.dirname(resolved), { recursive: true });
-      this.db = new Database(resolved);
+      try {
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        this.db = new Database(resolved);
+      } catch {
+        const tmpFallback = '/tmp/socio.db';
+        fs.mkdirSync(path.dirname(tmpFallback), { recursive: true });
+        this.db = new Database(tmpFallback);
+      }
     } else {
       this.db = new Database(':memory:');
     }
@@ -54,6 +86,590 @@ export class SocioDatabase {
     this.db.pragma('foreign_keys = ON');
     this.initSchema();
     this.seedDefaults();
+
+    if (opts?.supabaseClient !== undefined) {
+      this.supabase = opts.supabaseClient
+        ? new SupabasePersistenceAdapter(opts.supabaseClient)
+        : null;
+    } else if (dbPath !== ':memory:') {
+      const client = createSupabaseAdminClient();
+      if (client) {
+        this.supabase = new SupabasePersistenceAdapter(
+          client as unknown as SupabaseMinimalClient
+        );
+      }
+    }
+  }
+
+  public getStorageMode(): 'supabase' | 'sqlite_local' {
+    return this.supabase && this.supabase.isReady() ? 'supabase' : 'sqlite_local';
+  }
+
+  public getSupabaseStatus(): SyncQueueStatus {
+    const counts = this.db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending_count,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_count,
+           MAX(CASE WHEN status = 'synced' THEN updated_at ELSE NULL END) as last_synced_at
+         FROM sync_queue`
+      )
+      .get() as {
+        pending_count: number | null;
+        failed_count: number | null;
+        last_synced_at: string | null;
+      };
+
+    return {
+      configured: Boolean(this.supabase),
+      ready: Boolean(this.supabase?.isReady()),
+      error: this.supabase?.getLastError() ?? null,
+      pendingCount: Number(counts?.pending_count ?? 0),
+      failedCount: Number(counts?.failed_count ?? 0),
+      lastSyncedAt: this.supabase?.getLastSyncedAt() ?? counts?.last_synced_at ?? null,
+    };
+  }
+
+  public async flush(): Promise<void> {
+    if (this.supabase) {
+      await this.supabase.flush();
+    }
+  }
+
+  public async processSyncQueue(opts?: { forceDue?: boolean; maxAttempts?: number }): Promise<number> {
+    if (!this.supabase) return 0;
+    const nowIso = new Date().toISOString();
+    const forceDue = Boolean(opts?.forceDue);
+    const maxAttempts = opts?.maxAttempts ?? 5;
+
+    const rows = (
+      forceDue
+        ? this.db
+            .prepare(`SELECT * FROM sync_queue WHERE status = 'pending' ORDER BY created_at ASC, rowid ASC`)
+            .all()
+        : this.db
+            .prepare(
+              `SELECT * FROM sync_queue WHERE status = 'pending' AND next_retry_at <= ? ORDER BY created_at ASC, rowid ASC`
+            )
+            .all(nowIso)
+    ) as Array<Record<string, unknown>>;
+
+    let syncedNow = 0;
+    for (const row of rows) {
+      const id = String(row.id);
+      const opName = String(row.op_name);
+      const tableName = String(row.table_name);
+      const operation = String(row.operation) as 'upsert' | 'update_eq';
+      const payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
+      const conflictCol = String(row.conflict_col || 'id');
+      const ignoreDuplicates = Boolean(row.ignore_duplicates);
+      const matchCol = row.match_col ? String(row.match_col) : null;
+      const matchVal = row.match_val ? String(row.match_val) : null;
+      const attempts = Number(row.attempts ?? 0);
+
+      try {
+        if (operation === 'update_eq' && matchCol !== null) {
+          await this.supabase.updateEq(tableName, matchCol, matchVal, payload);
+        } else {
+          await this.supabase.upsert(tableName, payload, conflictCol, ignoreDuplicates);
+        }
+        const doneAt = new Date().toISOString();
+        this.db
+          .prepare(`UPDATE sync_queue SET status = 'synced', last_error = NULL, updated_at = ? WHERE id = ?`)
+          .run(doneAt, id);
+        this.supabase.markSyncSuccess();
+        syncedNow++;
+      } catch (err) {
+        const msg = (err as Error)?.message || String(err);
+        const nextAttempts = attempts + 1;
+        const backoffMs = Math.min(60_000, 400 * Math.pow(2, nextAttempts - 1));
+        const nextRetryAt = new Date(Date.now() + backoffMs).toISOString();
+        const nextStatus = nextAttempts >= maxAttempts ? 'failed' : 'pending';
+        const failAt = new Date().toISOString();
+
+        this.db
+          .prepare(
+            `UPDATE sync_queue SET status = ?, attempts = ?, next_retry_at = ?, last_error = ?, updated_at = ? WHERE id = ?`
+          )
+          .run(nextStatus, nextAttempts, nextRetryAt, msg, failAt, id);
+        this.supabase.setLastError(`${opName}: ${msg}`);
+        console.warn(`[Supabase sync retry #${nextAttempts}] ${opName}:`, msg);
+      }
+    }
+
+    return syncedNow;
+  }
+
+  public async retryFailedSyncs(): Promise<SyncQueueStatus> {
+    if (!this.supabase) return this.getSupabaseStatus();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE sync_queue SET status = 'pending', attempts = 0, next_retry_at = ?, updated_at = ? WHERE status = 'failed'`
+      )
+      .run(now, now);
+    await this.processSyncQueue({ forceDue: true });
+    return this.getSupabaseStatus();
+  }
+
+  private enqueueSyncStep(step: {
+    idempotencyKey: string;
+    opName: string;
+    tableName: string;
+    operation: 'upsert' | 'update_eq';
+    payload: Record<string, unknown>;
+    conflictCol?: string;
+    ignoreDuplicates?: boolean;
+    matchCol?: string;
+    matchVal?: string;
+  }): void {
+    if (!this.supabase) return;
+    const now = new Date().toISOString();
+    const id = `sq_${crypto.randomUUID().slice(0, 12)}`;
+
+    this.db
+      .prepare(
+        `INSERT INTO sync_queue (id, idempotency_key, op_name, table_name, operation, payload_json, conflict_col, ignore_duplicates, match_col, match_val, status, attempts, next_retry_at, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)
+         ON CONFLICT(idempotency_key) DO UPDATE SET
+           payload_json = excluded.payload_json,
+           status = 'pending',
+           next_retry_at = excluded.next_retry_at,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        id,
+        step.idempotencyKey,
+        step.opName,
+        step.tableName,
+        step.operation,
+        JSON.stringify(step.payload),
+        step.conflictCol || 'id',
+        step.ignoreDuplicates ? 1 : 0,
+        step.matchCol || null,
+        step.matchVal || null,
+        now,
+        now,
+        now
+      );
+
+    this.supabase.enqueue(step.opName, async () => {
+      await this.processSyncQueue({ forceDue: false });
+    });
+  }
+
+  public async initCloudSync(): Promise<{
+    mode: 'supabase' | 'sqlite_local';
+    warning?: string;
+  }> {
+    if (!this.supabase) {
+      return { mode: 'sqlite_local' };
+    }
+
+    try {
+      // 1. Reconcile any locally queued mutations BEFORE pulling remote state
+      await this.processSyncQueue({ forceDue: true });
+
+      const groupRow = this.db
+        .prepare(`SELECT * FROM groups WHERE id = ?`)
+        .get(this.defaultGroupId) as Record<string, unknown>;
+      const categoriesRows = this.db
+        .prepare(`SELECT * FROM memory_categories`)
+        .all() as Array<Record<string, unknown>>;
+      const voiceRow = this.db
+        .prepare(`SELECT * FROM voice_preferences WHERE group_id = ? LIMIT 1`)
+        .get(this.defaultGroupId) as Record<string, unknown>;
+      const personalityRow = this.db
+        .prepare(`SELECT * FROM personality_config WHERE group_id = ? LIMIT 1`)
+        .get(this.defaultGroupId) as Record<string, unknown>;
+      const convRow = this.db
+        .prepare(`SELECT * FROM conversations WHERE id = 'conv_collective'`)
+        .get() as Record<string, unknown>;
+
+      await this.supabase.seedDefaultsIfEmpty({
+        group: groupRow,
+        categories: categoriesRows,
+        voice: voiceRow,
+        personality: personalityRow,
+        collectiveConversation: convRow,
+      });
+
+      const res = await this.supabase.fetchSnapshot();
+      if (!res.ok || !res.snapshot) {
+        return { mode: 'sqlite_local', warning: res.error };
+      }
+
+      const unsynced = this.getUnsyncedKeysByTable();
+      this.hydrateFromSnapshot(res.snapshot, unsynced);
+      return { mode: 'supabase' };
+    } catch (err) {
+      return {
+        mode: 'sqlite_local',
+        warning: (err as Error)?.message || String(err),
+      };
+    }
+  }
+
+  private getUnsyncedKeysByTable(): Map<string, Set<string>> {
+    const map = new Map<string, Set<string>>();
+    const rows = this.db
+      .prepare(`SELECT table_name, payload_json, match_val FROM sync_queue WHERE status IN ('pending','failed')`)
+      .all() as Array<{ table_name: string; payload_json: string; match_val: string | null }>;
+    for (const r of rows) {
+      let set = map.get(r.table_name);
+      if (!set) {
+        set = new Set<string>();
+        map.set(r.table_name, set);
+      }
+      if (r.match_val) set.add(r.match_val);
+      try {
+        const parsed = JSON.parse(r.payload_json) as Record<string, unknown>;
+        if (parsed.id) set.add(String(parsed.id));
+        if (parsed.slug) set.add(String(parsed.slug));
+        if (parsed.member_id) set.add(String(parsed.member_id));
+      } catch {
+        // ignore parse errors
+      }
+    }
+    return map;
+  }
+
+  private hydrateFromSnapshot(
+    snapshot: SupabaseHydrationSnapshot,
+    unsyncedByTable: Map<string, Set<string>> = new Map()
+  ): void {
+    const isProtected = (table: string, key: unknown) => {
+      if (!key) return false;
+      return unsyncedByTable.get(table)?.has(String(key)) ?? false;
+    };
+    const tx = this.db.transaction(() => {
+      const upsertGroup = this.db.prepare(
+        `INSERT INTO groups (id, name, description, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, updated_at = excluded.updated_at`
+      );
+      for (const g of snapshot.groups) {
+        upsertGroup.run(
+          String(g.id),
+          String(g.name),
+          String(g.description ?? ''),
+          toIsoString(g.created_at),
+          toIsoString(g.updated_at)
+        );
+      }
+
+      const upsertCategory = this.db.prepare(
+        `INSERT INTO memory_categories (slug, label, description, default_scope)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(slug) DO UPDATE SET label = excluded.label, description = excluded.description, default_scope = excluded.default_scope`
+      );
+      for (const c of snapshot.memory_categories) {
+        upsertCategory.run(
+          String(c.slug),
+          String(c.label),
+          String(c.description),
+          String(c.default_scope)
+        );
+      }
+
+      const upsertMember = this.db.prepare(
+        `INSERT INTO members (id, group_id, display_name, nickname, role, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           display_name = excluded.display_name,
+           nickname = excluded.nickname,
+           role = excluded.role,
+           status = excluded.status,
+           updated_at = excluded.updated_at`
+      );
+      for (const m of snapshot.members) {
+        if (isProtected('members', m.id)) continue;
+        upsertMember.run(
+          String(m.id),
+          String(m.group_id || this.defaultGroupId),
+          String(m.display_name),
+          String(m.nickname),
+          String(m.role || 'member'),
+          String(m.status || 'active'),
+          toIsoString(m.created_at),
+          toIsoString(m.updated_at)
+        );
+      }
+
+      const upsertProfile = this.db.prepare(
+        `INSERT INTO user_profiles (member_id, bio, preferences_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(member_id) DO UPDATE SET
+           bio = excluded.bio,
+           preferences_json = excluded.preferences_json,
+           updated_at = excluded.updated_at`
+      );
+      for (const p of snapshot.user_profiles) {
+        upsertProfile.run(
+          String(p.member_id),
+          String(p.bio ?? ''),
+          String(p.preferences_json ?? '{}'),
+          toIsoString(p.updated_at)
+        );
+      }
+
+      const upsertDevice = this.db.prepare(
+        `INSERT INTO devices (id, group_id, name, kind, firmware_version, last_seen_at, is_active_audio_output, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           kind = excluded.kind,
+           firmware_version = excluded.firmware_version,
+           last_seen_at = excluded.last_seen_at,
+           is_active_audio_output = excluded.is_active_audio_output`
+      );
+      for (const d of snapshot.devices) {
+        upsertDevice.run(
+          String(d.id),
+          String(d.group_id || this.defaultGroupId),
+          String(d.name),
+          String(d.kind),
+          d.firmware_version ? String(d.firmware_version) : null,
+          toIsoString(d.last_seen_at),
+          d.is_active_audio_output ? 1 : 0,
+          toIsoString(d.created_at)
+        );
+      }
+
+      const upsertConv = this.db.prepare(
+        `INSERT INTO conversations (id, group_id, member_id, scope, title, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           updated_at = excluded.updated_at`
+      );
+      for (const cv of snapshot.conversations) {
+        upsertConv.run(
+          String(cv.id),
+          String(cv.group_id || this.defaultGroupId),
+          cv.member_id ? String(cv.member_id) : null,
+          String(cv.scope || 'collective'),
+          String(cv.title || 'Charla con SOCIO'),
+          toIsoString(cv.created_at),
+          toIsoString(cv.updated_at)
+        );
+      }
+
+      const upsertMsg = this.db.prepare(
+        `INSERT INTO messages (id, conversation_id, member_id, device_id, sender, text, expression, register, audio_played, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET text = excluded.text, audio_played = excluded.audio_played`
+      );
+      for (const msg of snapshot.messages) {
+        upsertMsg.run(
+          String(msg.id),
+          String(msg.conversation_id),
+          msg.member_id ? String(msg.member_id) : null,
+          msg.device_id ? String(msg.device_id) : null,
+          String(msg.sender),
+          String(msg.text),
+          msg.expression ? String(msg.expression) : null,
+          msg.register ? String(msg.register) : null,
+          msg.audio_played ? 1 : 0,
+          toIsoString(msg.created_at)
+        );
+      }
+
+      const upsertMem = this.db.prepare(
+        `INSERT INTO memories (id, group_id, owner_member_id, attributed_member_id, category_slug, scope, title, content, embedding_json, origin, confidence, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           content = excluded.content,
+           scope = excluded.scope,
+           embedding_json = excluded.embedding_json,
+           confidence = excluded.confidence,
+           status = excluded.status,
+           updated_at = excluded.updated_at`
+      );
+      for (const mem of snapshot.memories) {
+        if (isProtected('memories', mem.id)) continue;
+        upsertMem.run(
+          String(mem.id),
+          String(mem.group_id || this.defaultGroupId),
+          mem.owner_member_id ? String(mem.owner_member_id) : null,
+          mem.attributed_member_id ? String(mem.attributed_member_id) : null,
+          String(mem.category_slug),
+          String(mem.scope),
+          String(mem.title),
+          String(mem.content),
+          String(mem.embedding_json ?? '[]'),
+          String(mem.origin || 'text'),
+          Number(mem.confidence ?? 0.9),
+          String(mem.status || 'confirmed'),
+          toIsoString(mem.created_at),
+          toIsoString(mem.updated_at)
+        );
+      }
+
+      const upsertPending = this.db.prepare(
+        `INSERT INTO pending_memories (id, group_id, requested_by_member_id, attributed_member_id, proposed_scope, category_slug, title, content, origin, status, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           resolved_at = excluded.resolved_at`
+      );
+      for (const pm of snapshot.pending_memories) {
+        upsertPending.run(
+          String(pm.id),
+          String(pm.group_id || this.defaultGroupId),
+          String(pm.requested_by_member_id),
+          pm.attributed_member_id ? String(pm.attributed_member_id) : null,
+          String(pm.proposed_scope),
+          String(pm.category_slug),
+          String(pm.title),
+          String(pm.content),
+          String(pm.origin || 'text'),
+          String(pm.status || 'pending'),
+          toIsoString(pm.created_at),
+          pm.resolved_at ? toIsoString(pm.resolved_at) : null
+        );
+      }
+
+      const upsertVoice = this.db.prepare(
+        `INSERT INTO voice_preferences (id, group_id, preferred_engine, live_model, tts_model, voice_name, register, vocal_style_instruction, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           preferred_engine = excluded.preferred_engine,
+           live_model = excluded.live_model,
+           tts_model = excluded.tts_model,
+           voice_name = excluded.voice_name,
+           register = excluded.register,
+           vocal_style_instruction = excluded.vocal_style_instruction,
+           updated_at = excluded.updated_at`
+      );
+      for (const v of snapshot.voice_preferences) {
+        upsertVoice.run(
+          String(v.id),
+          String(v.group_id || this.defaultGroupId),
+          String(v.preferred_engine || 'live'),
+          String(v.live_model || 'gemini-3.8-live'),
+          String(v.tts_model || 'gemini-3.8-flash-lite-tts'),
+          String(v.voice_name || 'Charon'),
+          String(v.register || 'normal'),
+          String(v.vocal_style_instruction ?? MASTER_VOCAL_INSTRUCTION),
+          toIsoString(v.updated_at)
+        );
+      }
+
+      const upsertPersonality = this.db.prepare(
+        `INSERT INTO personality_config (id, group_id, version, humor_level, sarcasm_level, initiative_level, region_tone, allow_digital_props, custom_notes, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           version = excluded.version,
+           humor_level = excluded.humor_level,
+           sarcasm_level = excluded.sarcasm_level,
+           initiative_level = excluded.initiative_level,
+           region_tone = excluded.region_tone,
+           allow_digital_props = excluded.allow_digital_props,
+           custom_notes = excluded.custom_notes,
+           updated_at = excluded.updated_at`
+      );
+      for (const pc of snapshot.personality_config) {
+        upsertPersonality.run(
+          String(pc.id),
+          String(pc.group_id || this.defaultGroupId),
+          String(pc.version || '1.0'),
+          Number(pc.humor_level ?? 8),
+          Number(pc.sarcasm_level ?? 7),
+          Number(pc.initiative_level ?? 5),
+          String(pc.region_tone || 'Castellano peninsular norteño natural'),
+          pc.allow_digital_props ? 1 : 0,
+          String(pc.custom_notes ?? ''),
+          toIsoString(pc.updated_at)
+        );
+      }
+
+      const upsertObj = this.db.prepare(
+        `INSERT INTO object_assets (id, group_id, slug, name, svg_markup, anchor_x, anchor_y, default_scale, grip_style, origin, version, validated, usage_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(slug) DO UPDATE SET
+           name = excluded.name,
+           svg_markup = excluded.svg_markup,
+           anchor_x = excluded.anchor_x,
+           anchor_y = excluded.anchor_y,
+           default_scale = excluded.default_scale,
+           grip_style = excluded.grip_style,
+           version = excluded.version,
+           validated = excluded.validated,
+           usage_count = excluded.usage_count,
+           updated_at = excluded.updated_at`
+      );
+      for (const obj of snapshot.object_assets) {
+        upsertObj.run(
+          String(obj.id),
+          String(obj.group_id || this.defaultGroupId),
+          String(obj.slug),
+          String(obj.name),
+          String(obj.svg_markup),
+          Number(obj.anchor_x ?? 50),
+          Number(obj.anchor_y ?? 50),
+          Number(obj.default_scale ?? 1),
+          String(obj.grip_style || 'none'),
+          String(obj.origin || 'ai_generated'),
+          Number(obj.version ?? 1),
+          obj.validated ? 1 : 0,
+          Number(obj.usage_count ?? 0),
+          toIsoString(obj.created_at),
+          toIsoString(obj.updated_at)
+        );
+      }
+
+      const upsertAnim = this.db.prepare(
+        `INSERT INTO animation_library (id, group_id, slug, name, object_slug, hand_grip, entry_edge, duration_ms, interruptible, keyframes_json, sound_cues_json, trigger_intents_json, responses_json, version, origin, validated, status, usage_count, failure_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(slug) DO UPDATE SET
+           name = excluded.name,
+           object_slug = excluded.object_slug,
+           hand_grip = excluded.hand_grip,
+           entry_edge = excluded.entry_edge,
+           duration_ms = excluded.duration_ms,
+           interruptible = excluded.interruptible,
+           keyframes_json = excluded.keyframes_json,
+           sound_cues_json = excluded.sound_cues_json,
+           trigger_intents_json = excluded.trigger_intents_json,
+           responses_json = excluded.responses_json,
+           version = excluded.version,
+           validated = excluded.validated,
+           status = excluded.status,
+           usage_count = excluded.usage_count,
+           failure_count = excluded.failure_count,
+           updated_at = excluded.updated_at`
+      );
+      for (const a of snapshot.animation_library) {
+        upsertAnim.run(
+          String(a.id),
+          String(a.group_id || this.defaultGroupId),
+          String(a.slug),
+          String(a.name),
+          a.object_slug ? String(a.object_slug) : null,
+          String(a.hand_grip || 'none'),
+          String(a.entry_edge || 'right'),
+          Number(a.duration_ms ?? 3200),
+          a.interruptible ? 1 : 0,
+          String(a.keyframes_json ?? '[]'),
+          String(a.sound_cues_json ?? '[]'),
+          String(a.trigger_intents_json ?? '[]'),
+          String(a.responses_json ?? '[]'),
+          Number(a.version ?? 1),
+          String(a.origin || 'ai_generated'),
+          a.validated ? 1 : 0,
+          String(a.status || 'active'),
+          Number(a.usage_count ?? 0),
+          Number(a.failure_count ?? 0),
+          toIsoString(a.created_at),
+          toIsoString(a.updated_at)
+        );
+      }
+    });
+
+    tx();
+    this.activeAudioDeviceIdCache = null;
   }
 
   private initSchema() {
@@ -297,6 +913,28 @@ export class SocioDatabase {
         details TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
       );
+
+      -- 19. sync_queue (Durable outbox for Supabase cloud synchronization & backoff retries)
+      CREATE TABLE IF NOT EXISTS sync_queue (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        op_name TEXT NOT NULL,
+        table_name TEXT NOT NULL,
+        operation TEXT NOT NULL CHECK(operation IN ('upsert','update_eq')),
+        payload_json TEXT NOT NULL,
+        conflict_col TEXT NOT NULL DEFAULT 'id',
+        ignore_duplicates INTEGER NOT NULL DEFAULT 0,
+        match_col TEXT,
+        match_val TEXT,
+        status TEXT NOT NULL CHECK(status IN ('pending','synced','failed')) DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_retry_at TEXT NOT NULL,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_queue_status_retry ON sync_queue(status, next_retry_at);
     `);
   }
 
@@ -368,20 +1006,41 @@ export class SocioDatabase {
   }
 
   public logEvent(eventType: string, payload: Record<string, unknown>, memberId?: string | null, deviceId?: string | null) {
+    const id = `evt_${crypto.randomUUID()}`;
+    const payloadJson = JSON.stringify(payload);
+    const now = new Date().toISOString();
     this.db
       .prepare(
         `INSERT INTO system_events (id, group_id, device_id, member_id, event_type, payload_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
-        `evt_${crypto.randomUUID()}`,
+        id,
         this.defaultGroupId,
         deviceId || null,
         memberId || null,
         eventType,
-        JSON.stringify(payload),
-        new Date().toISOString()
+        payloadJson,
+        now
       );
+
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:system_events:${id}`,
+      opName: 'logEvent',
+      tableName: 'system_events',
+      operation: 'upsert',
+      conflictCol: 'id',
+      ignoreDuplicates: true,
+      payload: {
+        id,
+        group_id: this.defaultGroupId,
+        device_id: deviceId || null,
+        member_id: memberId || null,
+        event_type: eventType,
+        payload_json: payloadJson,
+        created_at: now,
+      },
+    });
   }
 
   // Members (never auto-invented; created explicitly by user)
@@ -463,15 +1122,59 @@ export class SocioDatabase {
       )
       .run(id, bio, now);
 
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:members:${id}`,
+      opName: 'createMember.member',
+      tableName: 'members',
+      operation: 'upsert',
+      conflictCol: 'id',
+      payload: {
+        id,
+        group_id: this.defaultGroupId,
+        display_name: displayName,
+        nickname,
+        role,
+        status: 'active',
+        created_at: now,
+        updated_at: now,
+      },
+    });
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:user_profiles:${id}`,
+      opName: 'createMember.profile',
+      tableName: 'user_profiles',
+      operation: 'upsert',
+      conflictCol: 'member_id',
+      payload: {
+        member_id: id,
+        bio,
+        preferences_json: '{}',
+        updated_at: now,
+      },
+    });
+
     this.logEvent('member_created', { displayName, nickname }, id);
     return this.getMember(id)!;
   }
 
   public removeMember(memberId: string): boolean {
+    const now = new Date().toISOString();
     const info = this.db
       .prepare(`UPDATE members SET status = 'removed', updated_at = ? WHERE id = ?`)
-      .run(new Date().toISOString(), memberId);
+      .run(now, memberId);
     if (info.changes > 0) {
+      this.enqueueSyncStep({
+        idempotencyKey: `update:members:remove:${memberId}:${now}`,
+        opName: 'removeMember',
+        tableName: 'members',
+        operation: 'update_eq',
+        matchCol: 'id',
+        matchVal: memberId,
+        payload: {
+          status: 'removed',
+          updated_at: now,
+        },
+      });
       this.logEvent('member_removed', { memberId }, memberId);
       return true;
     }
@@ -523,6 +1226,26 @@ export class SocioDatabase {
         curr.id
       );
 
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:personality_config:${curr.id}:${next.updatedAt}`,
+      opName: 'updatePersonalityConfig',
+      tableName: 'personality_config',
+      operation: 'upsert',
+      conflictCol: 'id',
+      payload: {
+        id: curr.id,
+        group_id: this.defaultGroupId,
+        version: curr.version,
+        humor_level: next.humorLevel,
+        sarcasm_level: next.sarcasmLevel,
+        initiative_level: next.initiativeLevel,
+        region_tone: curr.regionTone,
+        allow_digital_props: next.allowDigitalProps ? 1 : 0,
+        custom_notes: next.customNotes,
+        updated_at: next.updatedAt,
+      },
+    });
+
     this.logEvent('personality_updated', next);
     return this.getPersonalityConfig();
   }
@@ -543,7 +1266,15 @@ export class SocioDatabase {
 
   public updateVoiceConfig(patch: Partial<VoiceConfigState>): VoiceConfigState {
     const curr = this.getVoiceConfig();
+    const row = this.db
+      .prepare(`SELECT id FROM voice_preferences WHERE group_id = ? LIMIT 1`)
+      .get(this.defaultGroupId) as { id: string };
     const now = new Date().toISOString();
+    const preferredEngine = patch.preferredEngine ?? curr.preferredEngine;
+    const ttsModel = patch.ttsModel ?? curr.ttsModel;
+    const voiceName = patch.voiceName ?? curr.voiceName;
+    const register = patch.register ?? curr.register;
+
     this.db
       .prepare(
         `UPDATE voice_preferences
@@ -551,13 +1282,33 @@ export class SocioDatabase {
          WHERE group_id = ?`
       )
       .run(
-        patch.preferredEngine ?? curr.preferredEngine,
-        patch.ttsModel ?? curr.ttsModel,
-        patch.voiceName ?? curr.voiceName,
-        patch.register ?? curr.register,
+        preferredEngine,
+        ttsModel,
+        voiceName,
+        register,
         now,
         this.defaultGroupId
       );
+
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:voice_preferences:${row.id}:${now}`,
+      opName: 'updateVoiceConfig',
+      tableName: 'voice_preferences',
+      operation: 'upsert',
+      conflictCol: 'id',
+      payload: {
+        id: row.id,
+        group_id: this.defaultGroupId,
+        preferred_engine: preferredEngine,
+        live_model: curr.liveModel,
+        tts_model: ttsModel,
+        voice_name: voiceName,
+        register,
+        vocal_style_instruction: curr.vocalStyleInstruction,
+        updated_at: now,
+      },
+    });
+
     this.logEvent('voice_config_updated', patch);
     return this.getVoiceConfig();
   }
@@ -580,6 +1331,24 @@ export class SocioDatabase {
          VALUES (?, ?, ?, 'private', 'Charla privada', ?, ?)`
       )
       .run(id, this.defaultGroupId, memberId, now, now);
+
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:conversations:${id}`,
+      opName: 'createConversation',
+      tableName: 'conversations',
+      operation: 'upsert',
+      conflictCol: 'id',
+      ignoreDuplicates: true,
+      payload: {
+        id,
+        group_id: this.defaultGroupId,
+        member_id: memberId,
+        scope: 'private',
+        title: 'Charla privada',
+        created_at: now,
+        updated_at: now,
+      },
+    });
     return id;
   }
 
@@ -595,6 +1364,18 @@ export class SocioDatabase {
   }): ChatMessageItem {
     const id = `msg_${crypto.randomUUID()}`;
     const now = new Date().toISOString();
+
+    const safeMemberId =
+      input.memberId &&
+      this.db.prepare(`SELECT id FROM members WHERE id = ?`).get(input.memberId)
+        ? input.memberId
+        : null;
+    const safeDeviceId =
+      input.deviceId &&
+      this.db.prepare(`SELECT id FROM devices WHERE id = ?`).get(input.deviceId)
+        ? input.deviceId
+        : null;
+
     this.db
       .prepare(
         `INSERT INTO messages (id, conversation_id, member_id, device_id, sender, text, expression, register, audio_played, created_at)
@@ -603,8 +1384,8 @@ export class SocioDatabase {
       .run(
         id,
         input.conversationId,
-        input.memberId || null,
-        input.deviceId || null,
+        safeMemberId,
+        safeDeviceId,
         input.sender,
         input.text,
         input.expression || null,
@@ -613,10 +1394,31 @@ export class SocioDatabase {
         now
       );
 
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:messages:${id}`,
+      opName: 'addMessage',
+      tableName: 'messages',
+      operation: 'upsert',
+      conflictCol: 'id',
+      ignoreDuplicates: true,
+      payload: {
+        id,
+        conversation_id: input.conversationId,
+        member_id: safeMemberId,
+        device_id: safeDeviceId,
+        sender: input.sender,
+        text: input.text,
+        expression: input.expression || null,
+        register: input.register || null,
+        audio_played: input.audioPlayed ? 1 : 0,
+        created_at: now,
+      },
+    });
+
     return {
       id,
       conversationId: input.conversationId,
-      memberId: input.memberId || null,
+      memberId: safeMemberId,
       sender: input.sender,
       text: input.text,
       expression: input.expression as ChatMessageItem['expression'],
@@ -629,10 +1431,68 @@ export class SocioDatabase {
   public getRecentMessages(conversationId: string, limit = 30): ChatMessageItem[] {
     const rows = this.db
       .prepare(
-        `SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?`
+        `SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`
       )
       .all(conversationId, limit) as Array<Record<string, unknown>>;
-    return rows.reverse().map((r) => ({
+    return rows.reverse().map((r) => this.mapMessageRow(r));
+  }
+
+  public getMessagesPage(
+    conversationId: string,
+    opts?: { before?: string | null; limit?: number }
+  ): MessagePaginationResult {
+    const safeLimit = Math.max(1, Math.min(100, opts?.limit ?? 30));
+    const before = opts?.before?.trim() || null;
+
+    let rows: Array<Record<string, unknown>>;
+    if (before) {
+      const anchor = this.db
+        .prepare(`SELECT rowid, created_at FROM messages WHERE id = ? AND conversation_id = ?`)
+        .get(before, conversationId) as { rowid: number; created_at: string } | undefined;
+
+      if (anchor) {
+        rows = this.db
+          .prepare(
+            `SELECT * FROM messages
+             WHERE conversation_id = ?
+               AND (created_at < ? OR (created_at = ? AND rowid < ?))
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?`
+          )
+          .all(conversationId, anchor.created_at, anchor.created_at, anchor.rowid, safeLimit + 1) as Array<
+          Record<string, unknown>
+        >;
+      } else {
+        rows = this.db
+          .prepare(
+            `SELECT * FROM messages
+             WHERE conversation_id = ? AND created_at < ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?`
+          )
+          .all(conversationId, before, safeLimit + 1) as Array<Record<string, unknown>>;
+      }
+    } else {
+      rows = this.db
+        .prepare(
+          `SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`
+        )
+        .all(conversationId, safeLimit + 1) as Array<Record<string, unknown>>;
+    }
+
+    const hasMore = rows.length > safeLimit;
+    const sliced = hasMore ? rows.slice(0, safeLimit) : rows;
+    const messages = sliced.reverse().map((r) => this.mapMessageRow(r));
+    const nextCursor = hasMore && messages.length > 0 ? messages[0].id : null;
+    return {
+      messages,
+      hasMore,
+      nextCursor,
+    };
+  }
+
+  private mapMessageRow(r: Record<string, unknown>): ChatMessageItem {
+    return {
       id: String(r.id),
       conversationId: String(r.conversation_id),
       memberId: r.member_id ? String(r.member_id) : null,
@@ -642,7 +1502,7 @@ export class SocioDatabase {
       register: r.register ? (String(r.register) as ChatMessageItem['register']) : undefined,
       audioPlayed: Boolean(r.audio_played),
       createdAt: String(r.created_at),
-    }));
+    };
   }
 
   // Memories & Semantic Search with Strict Privacy Isolation
@@ -672,6 +1532,10 @@ export class SocioDatabase {
     const id = `m_${crypto.randomUUID().slice(0, 10)}`;
     const now = new Date().toISOString();
     const confidence = input.confidence ?? 0.92;
+    const titleTrimmed = input.title.trim();
+    const contentTrimmed = input.content.trim();
+    const embeddingJson = JSON.stringify(input.embedding || []);
+    const attributedMemberId = input.attributedMemberId || input.ownerMemberId || null;
 
     this.db
       .prepare(
@@ -682,43 +1546,128 @@ export class SocioDatabase {
         id,
         this.defaultGroupId,
         input.ownerMemberId,
-        input.attributedMemberId || input.ownerMemberId || null,
+        attributedMemberId,
         input.categorySlug,
         input.scope,
-        input.title.trim(),
-        input.content.trim(),
-        JSON.stringify(input.embedding || []),
+        titleTrimmed,
+        contentTrimmed,
+        embeddingJson,
         input.origin,
         confidence,
         now,
         now
       );
 
-    if (input.ownerMemberId) {
+    const permId = input.ownerMemberId ? `perm_${crypto.randomUUID().slice(0, 8)}` : null;
+    if (permId && input.ownerMemberId) {
       this.db
         .prepare(
           `INSERT INTO memory_permissions (id, memory_id, member_id, can_read, can_edit, can_delete, created_at)
            VALUES (?, ?, ?, 1, 1, 1, ?)`
         )
-        .run(`perm_${crypto.randomUUID().slice(0, 8)}`, id, input.ownerMemberId, now);
+        .run(permId, id, input.ownerMemberId, now);
     }
 
+    const consentId = `con_${crypto.randomUUID().slice(0, 8)}`;
+    const consentNotes = `Scope=${input.scope}, Origin=${input.origin}`;
     this.db
       .prepare(
         `INSERT INTO consent_records (id, group_id, member_id, action, target_type, target_id, granted, notes, created_at)
          VALUES (?, ?, ?, 'save_memory', 'memory', ?, 1, ?, ?)`
       )
       .run(
-        `con_${crypto.randomUUID().slice(0, 8)}`,
+        consentId,
         this.defaultGroupId,
         input.ownerMemberId,
         id,
-        `Scope=${input.scope}, Origin=${input.origin}`,
+        consentNotes,
         now
       );
 
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:memories:${id}`,
+      opName: 'saveMemory.memory',
+      tableName: 'memories',
+      operation: 'upsert',
+      conflictCol: 'id',
+      payload: {
+        id,
+        group_id: this.defaultGroupId,
+        owner_member_id: input.ownerMemberId,
+        attributed_member_id: attributedMemberId,
+        category_slug: input.categorySlug,
+        scope: input.scope,
+        title: titleTrimmed,
+        content: contentTrimmed,
+        embedding_json: embeddingJson,
+        origin: input.origin,
+        confidence,
+        status: 'confirmed',
+        created_at: now,
+        updated_at: now,
+      },
+    });
+    if (permId && input.ownerMemberId) {
+      this.enqueueSyncStep({
+        idempotencyKey: `upsert:memory_permissions:${permId}`,
+        opName: 'saveMemory.perm',
+        tableName: 'memory_permissions',
+        operation: 'upsert',
+        conflictCol: 'id',
+        ignoreDuplicates: true,
+        payload: {
+          id: permId,
+          memory_id: id,
+          member_id: input.ownerMemberId,
+          can_read: 1,
+          can_edit: 1,
+          can_delete: 1,
+          created_at: now,
+        },
+      });
+    }
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:consent_records:${consentId}`,
+      opName: 'saveMemory.consent',
+      tableName: 'consent_records',
+      operation: 'upsert',
+      conflictCol: 'id',
+      ignoreDuplicates: true,
+      payload: {
+        id: consentId,
+        group_id: this.defaultGroupId,
+        member_id: input.ownerMemberId,
+        action: 'save_memory',
+        target_type: 'memory',
+        target_id: id,
+        granted: 1,
+        notes: consentNotes,
+        created_at: now,
+      },
+    });
+
     this.logEvent('memory_saved', { id, scope: input.scope, category: input.categorySlug }, input.ownerMemberId);
     return this.getMemoryById(id)!;
+  }
+
+  public updateMemoryEmbedding(memoryId: string, embedding: number[]): void {
+    const embJson = JSON.stringify(embedding);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`UPDATE memories SET embedding_json = ?, updated_at = ? WHERE id = ?`)
+      .run(embJson, now, memoryId);
+    this.enqueueSyncStep({
+      idempotencyKey: `update:memories:emb:${memoryId}:${now}`,
+      opName: 'updateMemoryEmbedding',
+      tableName: 'memories',
+      operation: 'update_eq',
+      matchCol: 'id',
+      matchVal: memoryId,
+      payload: {
+        embedding_json: embJson,
+        updated_at: now,
+      },
+    });
   }
 
   public getMemoryById(id: string): MemoryItem | null {
@@ -802,17 +1751,35 @@ export class SocioDatabase {
     }
 
     const now = new Date().toISOString();
+    const nextTitle = updates.title ?? existing.title;
+    const nextContent = updates.content ?? existing.content;
+    const nextScope = updates.scope ?? existing.scope;
     this.db
       .prepare(
         `UPDATE memories SET title = ?, content = ?, scope = ?, updated_at = ? WHERE id = ?`
       )
       .run(
-        updates.title ?? existing.title,
-        updates.content ?? existing.content,
-        updates.scope ?? existing.scope,
+        nextTitle,
+        nextContent,
+        nextScope,
         now,
         memoryId
       );
+
+    this.enqueueSyncStep({
+      idempotencyKey: `update:memories:edit:${memoryId}:${now}`,
+      opName: 'updateMemory',
+      tableName: 'memories',
+      operation: 'update_eq',
+      matchCol: 'id',
+      matchVal: memoryId,
+      payload: {
+        title: nextTitle,
+        content: nextContent,
+        scope: nextScope,
+        updated_at: now,
+      },
+    });
 
     this.logEvent('memory_corrected', { memoryId, updates }, requestingMemberId);
     return this.getMemoryById(memoryId);
@@ -830,12 +1797,45 @@ export class SocioDatabase {
       .prepare(`UPDATE memories SET status = 'forgotten', updated_at = ? WHERE id = ?`)
       .run(now, memoryId);
 
+    const consentId = `con_${crypto.randomUUID().slice(0, 8)}`;
     this.db
       .prepare(
         `INSERT INTO consent_records (id, group_id, member_id, action, target_type, target_id, granted, notes, created_at)
          VALUES (?, ?, ?, 'forget_memory', 'memory', ?, 1, 'Borrado explícito por usuario', ?)`
       )
-      .run(`con_${crypto.randomUUID().slice(0, 8)}`, this.defaultGroupId, requestingMemberId, memoryId, now);
+      .run(consentId, this.defaultGroupId, requestingMemberId, memoryId, now);
+
+    this.enqueueSyncStep({
+      idempotencyKey: `update:memories:forget:${memoryId}:${now}`,
+      opName: 'forgetMemory.memory',
+      tableName: 'memories',
+      operation: 'update_eq',
+      matchCol: 'id',
+      matchVal: memoryId,
+      payload: {
+        status: 'forgotten',
+        updated_at: now,
+      },
+    });
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:consent_records:${consentId}`,
+      opName: 'forgetMemory.consent',
+      tableName: 'consent_records',
+      operation: 'upsert',
+      conflictCol: 'id',
+      ignoreDuplicates: true,
+      payload: {
+        id: consentId,
+        group_id: this.defaultGroupId,
+        member_id: requestingMemberId,
+        action: 'forget_memory',
+        target_type: 'memory',
+        target_id: memoryId,
+        granted: 1,
+        notes: 'Borrado explícito por usuario',
+        created_at: now,
+      },
+    });
 
     this.logEvent('memory_forgotten', { memoryId }, requestingMemberId);
     return true;
@@ -853,6 +1853,9 @@ export class SocioDatabase {
   }): PendingMemoryItem {
     const id = `pend_${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
+    const attributedMemberId = input.attributedMemberId || input.requestedByMemberId;
+    const titleTrimmed = input.title.trim();
+    const contentTrimmed = input.content.trim();
     this.db
       .prepare(
         `INSERT INTO pending_memories (id, group_id, requested_by_member_id, attributed_member_id, proposed_scope, category_slug, title, content, origin, status, created_at)
@@ -862,14 +1865,37 @@ export class SocioDatabase {
         id,
         this.defaultGroupId,
         input.requestedByMemberId,
-        input.attributedMemberId || input.requestedByMemberId,
+        attributedMemberId,
         input.proposedScope,
         input.categorySlug,
-        input.title.trim(),
-        input.content.trim(),
+        titleTrimmed,
+        contentTrimmed,
         input.origin,
         now
       );
+
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:pending_memories:${id}`,
+      opName: 'createPendingMemory',
+      tableName: 'pending_memories',
+      operation: 'upsert',
+      conflictCol: 'id',
+      ignoreDuplicates: true,
+      payload: {
+        id,
+        group_id: this.defaultGroupId,
+        requested_by_member_id: input.requestedByMemberId,
+        attributed_member_id: attributedMemberId,
+        proposed_scope: input.proposedScope,
+        category_slug: input.categorySlug,
+        title: titleTrimmed,
+        content: contentTrimmed,
+        origin: input.origin,
+        status: 'pending',
+        created_at: now,
+      },
+    });
+
     this.logEvent('pending_memory_created', { id, proposedScope: input.proposedScope }, input.requestedByMemberId);
     return this.listPendingMemories(input.requestedByMemberId).find((p) => p.id === id)!;
   }
@@ -903,9 +1929,23 @@ export class SocioDatabase {
     if (!row) return null;
 
     const now = new Date().toISOString();
+    const nextStatus = approve ? 'approved' : 'rejected';
     this.db
       .prepare(`UPDATE pending_memories SET status = ?, resolved_at = ? WHERE id = ?`)
-      .run(approve ? 'approved' : 'rejected', now, pendingId);
+      .run(nextStatus, now, pendingId);
+
+    this.enqueueSyncStep({
+      idempotencyKey: `update:pending_memories:${pendingId}:${now}`,
+      opName: 'resolvePendingMemory',
+      tableName: 'pending_memories',
+      operation: 'update_eq',
+      matchCol: 'id',
+      matchVal: pendingId,
+      payload: {
+        status: nextStatus,
+        resolved_at: now,
+      },
+    });
 
     if (!approve) {
       this.logEvent('pending_memory_rejected', { pendingId }, row.requested_by_member_id);
@@ -946,6 +1986,23 @@ export class SocioDatabase {
       }
     }
     const row = this.db.prepare(`SELECT * FROM devices WHERE id = ?`).get(input.id) as Record<string, unknown>;
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:devices:${row.id}:${row.last_seen_at}`,
+      opName: 'registerDevice',
+      tableName: 'devices',
+      operation: 'upsert',
+      conflictCol: 'id',
+      payload: {
+        id: String(row.id),
+        group_id: String(row.group_id),
+        name: String(row.name),
+        kind: String(row.kind),
+        firmware_version: row.firmware_version ? String(row.firmware_version) : null,
+        last_seen_at: String(row.last_seen_at),
+        is_active_audio_output: Number(row.is_active_audio_output),
+        created_at: String(row.created_at),
+      },
+    });
     return {
       id: String(row.id),
       name: String(row.name),
@@ -956,9 +2013,31 @@ export class SocioDatabase {
   }
 
   public claimAudioOutputDevice(deviceId: string): void {
+    const now = new Date().toISOString();
     this.activeAudioDeviceIdCache = deviceId;
     this.db.prepare(`UPDATE devices SET is_active_audio_output = 0 WHERE group_id = ?`).run(this.defaultGroupId);
-    this.db.prepare(`UPDATE devices SET is_active_audio_output = 1, last_seen_at = ? WHERE id = ?`).run(new Date().toISOString(), deviceId);
+    this.db.prepare(`UPDATE devices SET is_active_audio_output = 1, last_seen_at = ? WHERE id = ?`).run(now, deviceId);
+    this.enqueueSyncStep({
+      idempotencyKey: `update:devices:reset_audio:${this.defaultGroupId}:${now}`,
+      opName: 'claimAudioOutputDevice.reset',
+      tableName: 'devices',
+      operation: 'update_eq',
+      matchCol: 'group_id',
+      matchVal: this.defaultGroupId,
+      payload: { is_active_audio_output: 0 },
+    });
+    this.enqueueSyncStep({
+      idempotencyKey: `update:devices:claim_audio:${deviceId}:${now}`,
+      opName: 'claimAudioOutputDevice.set',
+      tableName: 'devices',
+      operation: 'update_eq',
+      matchCol: 'id',
+      matchVal: deviceId,
+      payload: {
+        is_active_audio_output: 1,
+        last_seen_at: now,
+      },
+    });
   }
 
   public isActiveAudioOutputDevice(deviceId: string): boolean {
@@ -1022,9 +2101,10 @@ export class SocioDatabase {
     origin?: 'builtin' | 'ai_generated';
   }): ObjectAssetRecord {
     const now = new Date().toISOString();
+    const cleanSlug = input.slug.trim();
     const existing = this.db
       .prepare(`SELECT id, version FROM object_assets WHERE slug = ?`)
-      .get(input.slug) as { id: string; version: number } | undefined;
+      .get(cleanSlug) as { id: string; version: number } | undefined;
 
     if (existing) {
       this.db
@@ -1052,7 +2132,7 @@ export class SocioDatabase {
         .run(
           id,
           this.defaultGroupId,
-          input.slug.trim(),
+          cleanSlug,
           input.name.trim(),
           input.svgMarkup.trim(),
           input.anchorX ?? 50,
@@ -1065,7 +2145,33 @@ export class SocioDatabase {
         );
     }
 
-    return this.listObjectAssets().find((o) => o.slug === input.slug.trim())!;
+    const row = this.db.prepare(`SELECT * FROM object_assets WHERE slug = ?`).get(cleanSlug) as Record<string, unknown>;
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:object_assets:${cleanSlug}:v${row.version}`,
+      opName: 'upsertObjectAsset',
+      tableName: 'object_assets',
+      operation: 'upsert',
+      conflictCol: 'slug',
+      payload: {
+        id: String(row.id),
+        group_id: String(row.group_id),
+        slug: String(row.slug),
+        name: String(row.name),
+        svg_markup: String(row.svg_markup),
+        anchor_x: Number(row.anchor_x),
+        anchor_y: Number(row.anchor_y),
+        default_scale: Number(row.default_scale),
+        grip_style: String(row.grip_style),
+        origin: String(row.origin),
+        version: Number(row.version),
+        validated: Number(row.validated),
+        usage_count: Number(row.usage_count),
+        created_at: String(row.created_at),
+        updated_at: String(row.updated_at),
+      },
+    });
+
+    return this.listObjectAssets().find((o) => o.slug === cleanSlug)!;
   }
 
   public listAnimationSpecs(includeRetired = false): DeclarativeAnimationSpec[] {
@@ -1154,33 +2260,114 @@ export class SocioDatabase {
         );
     }
 
+    const row = this.db.prepare(`SELECT * FROM animation_library WHERE slug = ?`).get(input.slug) as Record<string, unknown>;
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:animation_library:${input.slug}:v${row.version}`,
+      opName: 'upsertAnimationSpec',
+      tableName: 'animation_library',
+      operation: 'upsert',
+      conflictCol: 'slug',
+      payload: {
+        id: String(row.id),
+        group_id: String(row.group_id),
+        slug: String(row.slug),
+        name: String(row.name),
+        object_slug: row.object_slug ? String(row.object_slug) : null,
+        hand_grip: String(row.hand_grip),
+        entry_edge: String(row.entry_edge),
+        duration_ms: Number(row.duration_ms),
+        interruptible: Number(row.interruptible),
+        keyframes_json: String(row.keyframes_json),
+        sound_cues_json: String(row.sound_cues_json),
+        trigger_intents_json: String(row.trigger_intents_json),
+        responses_json: String(row.responses_json),
+        version: Number(row.version),
+        origin: String(row.origin),
+        validated: Number(row.validated),
+        status: String(row.status),
+        usage_count: Number(row.usage_count),
+        failure_count: Number(row.failure_count),
+        created_at: String(row.created_at),
+        updated_at: String(row.updated_at),
+      },
+    });
+
     this.logAnimationDiagnostic(input.slug, 'validated', `v=${existing ? existing.version + 1 : 1}`);
     return this.listAnimationSpecs(true).find((a) => a.slug === input.slug)!;
   }
 
   public recordAnimationDiagnostic(slug: string, success: boolean, details = ''): { retired: boolean } {
     const row = this.db
-      .prepare(`SELECT id, failure_count, object_slug FROM animation_library WHERE slug = ?`)
-      .get(slug) as { id: string; failure_count: number; object_slug: string | null } | undefined;
+      .prepare(`SELECT id, usage_count, failure_count, object_slug FROM animation_library WHERE slug = ?`)
+      .get(slug) as { id: string; usage_count: number; failure_count: number; object_slug: string | null } | undefined;
     if (!row) return { retired: false };
 
     const now = new Date().toISOString();
     if (success) {
+      const nextUsage = row.usage_count + 1;
       this.db
-        .prepare(`UPDATE animation_library SET usage_count = usage_count + 1, updated_at = ? WHERE id = ?`)
-        .run(now, row.id);
+        .prepare(`UPDATE animation_library SET usage_count = ?, updated_at = ? WHERE id = ?`)
+        .run(nextUsage, now, row.id);
+
+      let nextObjUsage: number | null = null;
       if (row.object_slug) {
         this.db.prepare(`UPDATE object_assets SET usage_count = usage_count + 1 WHERE slug = ?`).run(row.object_slug);
+        const objRow = this.db.prepare(`SELECT usage_count FROM object_assets WHERE slug = ?`).get(row.object_slug) as { usage_count: number } | undefined;
+        nextObjUsage = objRow?.usage_count ?? null;
       }
+
+      this.enqueueSyncStep({
+        idempotencyKey: `update:animation_library:usage:${row.id}:${nextUsage}`,
+        opName: 'recordAnimationSuccess.anim',
+        tableName: 'animation_library',
+        operation: 'update_eq',
+        matchCol: 'id',
+        matchVal: row.id,
+        payload: {
+          usage_count: nextUsage,
+          updated_at: now,
+        },
+      });
+      if (row.object_slug && nextObjUsage !== null) {
+        this.enqueueSyncStep({
+          idempotencyKey: `update:object_assets:usage:${row.object_slug}:${nextObjUsage}`,
+          opName: 'recordAnimationSuccess.obj',
+          tableName: 'object_assets',
+          operation: 'update_eq',
+          matchCol: 'slug',
+          matchVal: row.object_slug,
+          payload: {
+            usage_count: nextObjUsage,
+            updated_at: now,
+          },
+        });
+      }
+
       this.logAnimationDiagnostic(slug, 'executed', details);
       return { retired: false };
     }
 
     const nextFailures = row.failure_count + 1;
     const shouldRetire = nextFailures >= 2;
+    const nextStatus = shouldRetire ? 'retired' : 'active';
     this.db
       .prepare(`UPDATE animation_library SET failure_count = ?, status = ?, updated_at = ? WHERE id = ?`)
-      .run(nextFailures, shouldRetire ? 'retired' : 'active', now, row.id);
+      .run(nextFailures, nextStatus, now, row.id);
+
+    this.enqueueSyncStep({
+      idempotencyKey: `update:animation_library:fail:${row.id}:${nextFailures}`,
+      opName: 'recordAnimationFailure',
+      tableName: 'animation_library',
+      operation: 'update_eq',
+      matchCol: 'id',
+      matchVal: row.id,
+      payload: {
+        failure_count: nextFailures,
+        status: nextStatus,
+        updated_at: now,
+      },
+    });
+
     this.logAnimationDiagnostic(slug, shouldRetire ? 'retired' : 'failed', details);
     return { retired: shouldRetire };
   }
@@ -1190,11 +2377,30 @@ export class SocioDatabase {
     outcome: 'validated' | 'executed' | 'failed' | 'retired',
     details: string
   ): void {
+    const id = `diag_${crypto.randomUUID().slice(0, 10)}`;
+    const now = new Date().toISOString();
     this.db
       .prepare(
         `INSERT INTO animation_diagnostics (id, group_id, animation_slug, outcome, details, created_at) VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .run(`diag_${crypto.randomUUID().slice(0, 10)}`, this.defaultGroupId, animationSlug, outcome, details, new Date().toISOString());
+      .run(id, this.defaultGroupId, animationSlug, outcome, details, now);
+
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:animation_diagnostics:${id}`,
+      opName: 'logAnimationDiagnostic',
+      tableName: 'animation_diagnostics',
+      operation: 'upsert',
+      conflictCol: 'id',
+      ignoreDuplicates: true,
+      payload: {
+        id,
+        group_id: this.defaultGroupId,
+        animation_slug: animationSlug,
+        outcome,
+        details,
+        created_at: now,
+      },
+    });
   }
 
   private mapMemoryRow(r: Record<string, unknown>): MemoryItem {

@@ -623,62 +623,55 @@ export class ActionRegistry {
   }
 }
 
-export class CommandToActionEngine {
-  public readonly registry: ActionRegistry;
-  public readonly history = new CommandHistory();
-  public readonly responseGenerator = new ResponseGenerator();
-
-  constructor(initialCatalog: ActionDescriptor[] = CORE_ACTION_CATALOG) {
-    this.registry = new ActionRegistry(initialCatalog);
-  }
-
-  public registerDynamicAction(spec: DeclarativeAnimationSpec): boolean {
-    return this.registry.registerFromSpec(spec);
-  }
-
-  public unregisterAction(id: CharacterEventId): void {
-    this.registry.unregister(id);
-  }
-
-  public evaluateUtterance(rawUtterance: string): CommandEvaluationResult {
-    const rawTrimmed = rawUtterance.trim();
-    const norm = normalizeSpanish(rawTrimmed);
-    if (!norm) {
-      return {
-        matched: false,
-        shouldExecute: false,
-        classification: 'none',
-        action: null,
-        confidence: 0,
-        suggestedResponse: null,
-        reason: 'empty_utterance',
-      };
+export class CommandPriorityManager {
+  public resolveConflict(
+    current: ActionDescriptor | null,
+    incoming: ActionDescriptor
+  ): { accept: boolean; reason: string } {
+    if (!current) return { accept: true, reason: 'no_active_action' };
+    if (incoming.priority >= current.priority) {
+      return { accept: true, reason: 'incoming_equal_or_higher_priority' };
     }
+    return { accept: false, reason: 'lower_priority_than_active_action' };
+  }
+}
 
-    // 1. SemanticCommandParser & IntentRecognizer: find best matching action
+export class SemanticCommandParser {
+  public parse(rawUtterance: string): { rawTrimmed: string; normalized: string; tokens: string[] } {
+    const rawTrimmed = rawUtterance.trim();
+    const normalized = normalizeSpanish(rawTrimmed);
+    const tokens = normalized ? normalized.split(' ').filter(Boolean) : [];
+    return { rawTrimmed, normalized, tokens };
+  }
+}
+
+export class IntentRecognizer {
+  public scoreActions(
+    parsed: { normalized: string; tokens: string[] },
+    actions: ActionDescriptor[]
+  ): { action: ActionDescriptor | null; score: number } {
     let bestAction: ActionDescriptor | null = null;
     let bestScore = 0;
 
-    for (const action of this.registry.list()) {
+    for (const action of actions) {
       let score = 0;
       for (const expr of action.commonExpressions) {
         const normExpr = normalizeSpanish(expr);
         if (!normExpr) continue;
-        if (norm === normExpr) {
+        if (parsed.normalized === normExpr) {
           score = Math.max(score, 1.0);
-        } else if (norm.includes(normExpr)) {
+        } else if (parsed.normalized.includes(normExpr)) {
           score = Math.max(score, 0.92);
         }
       }
       if (score < 0.85) {
-        const words = norm.split(' ');
         let synonymHits = 0;
         for (const syn of action.synonyms) {
           const sNorm = normalizeSpanish(syn);
           if (!sNorm) continue;
           if (sNorm.includes(' ')) {
-            if (norm.includes(sNorm)) synonymHits += 2;
-          } else if (words.includes(sNorm)) {
+            if (parsed.normalized.includes(sNorm)) synonymHits += 2;
+          } else if (parsed.tokens.includes(sNorm)) {
             synonymHits += 1;
           }
         }
@@ -693,19 +686,18 @@ export class CommandToActionEngine {
       }
     }
 
-    if (!bestAction || bestScore < 0.55) {
-      return {
-        matched: false,
-        shouldExecute: false,
-        classification: 'none',
-        action: null,
-        confidence: 0,
-        suggestedResponse: null,
-        reason: 'no_matching_action',
-      };
-    }
+    return { action: bestAction, score: bestScore };
+  }
+}
 
-    // 2. CommandContextAnalyzer: filter out past narrative, meta talk, negations, and ambiguous questions
+export class CommandContextAnalyzer {
+  public classify(
+    rawTrimmed: string,
+    norm: string,
+    bestAction: ActionDescriptor,
+    bestScore: number,
+    responseGenerator: ResponseGenerator
+  ): CommandEvaluationResult {
     for (const pat of NEGATIVE_OR_META_PATTERNS) {
       if (pat.test(norm)) {
         return {
@@ -747,22 +739,130 @@ export class CommandToActionEngine {
       classification: 'command',
       action: bestAction,
       confidence: bestScore,
-      suggestedResponse: this.responseGenerator.pick(bestAction),
+      suggestedResponse: responseGenerator.pick(bestAction),
       reason: 'imperative_or_direct_action_request',
     };
+  }
+}
+
+export class ActionResolver {
+  public resolve(
+    registry: ActionRegistry,
+    actionId: CharacterEventId
+  ): ActionDescriptor | null {
+    return registry.get(actionId);
+  }
+}
+
+export class ActionExecutor {
+  private seenExecutionIds = new Map<string, number>();
+  private readonly ttlMs = 30_000;
+
+  private prune(nowMs: number): void {
+    for (const [id, ts] of this.seenExecutionIds.entries()) {
+      if (nowMs - ts > this.ttlMs) {
+        this.seenExecutionIds.delete(id);
+      }
+    }
+  }
+
+  public tryClaimExecution(executionId: string, nowMs = Date.now()): boolean {
+    this.prune(nowMs);
+    if (!executionId) return true;
+    if (this.seenExecutionIds.has(executionId)) {
+      return false;
+    }
+    this.seenExecutionIds.set(executionId, nowMs);
+    return true;
+  }
+
+  public hasExecuted(executionId: string, nowMs = Date.now()): boolean {
+    this.prune(nowMs);
+    return this.seenExecutionIds.has(executionId);
+  }
+
+  public clear(): void {
+    this.seenExecutionIds.clear();
+  }
+}
+
+export class CommandToActionEngine {
+  public readonly registry: ActionRegistry;
+  public readonly history = new CommandHistory();
+  public readonly responseGenerator = new ResponseGenerator();
+  public readonly parser = new SemanticCommandParser();
+  public readonly recognizer = new IntentRecognizer();
+  public readonly contextAnalyzer = new CommandContextAnalyzer();
+  public readonly resolver = new ActionResolver();
+  public readonly executor = new ActionExecutor();
+  public readonly priorityManager = new CommandPriorityManager();
+
+  constructor(initialCatalog: ActionDescriptor[] = CORE_ACTION_CATALOG) {
+    this.registry = new ActionRegistry(initialCatalog);
+  }
+
+  public registerDynamicAction(spec: DeclarativeAnimationSpec): boolean {
+    return this.registry.registerFromSpec(spec);
+  }
+
+  public unregisterAction(id: CharacterEventId): void {
+    this.registry.unregister(id);
+  }
+
+  public evaluateUtterance(rawUtterance: string): CommandEvaluationResult {
+    const parsed = this.parser.parse(rawUtterance);
+    if (!parsed.normalized) {
+      return {
+        matched: false,
+        shouldExecute: false,
+        classification: 'none',
+        action: null,
+        confidence: 0,
+        suggestedResponse: null,
+        reason: 'empty_utterance',
+      };
+    }
+
+    const { action: bestAction, score: bestScore } = this.recognizer.scoreActions(
+      parsed,
+      this.registry.list()
+    );
+
+    if (!bestAction || bestScore < 0.55) {
+      return {
+        matched: false,
+        shouldExecute: false,
+        classification: 'none',
+        action: null,
+        confidence: 0,
+        suggestedResponse: null,
+        reason: 'no_matching_action',
+      };
+    }
+
+    return this.contextAnalyzer.classify(
+      parsed.rawTrimmed,
+      parsed.normalized,
+      bestAction,
+      bestScore,
+      this.responseGenerator
+    );
   }
 
   public resolveActionById(
     actionId: CharacterEventId,
-    record = true
-  ): { action: ActionDescriptor; response: string } | null {
-    const action = this.registry.get(actionId);
+    record = true,
+    executionId?: string
+  ): { action: ActionDescriptor; response: string; executionId: string; deduplicated: boolean } | null {
+    const action = this.resolver.resolve(this.registry, actionId);
     if (!action) return null;
+    const execId = executionId || `exec_${action.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const claimed = this.executor.tryClaimExecution(execId);
     const response = this.responseGenerator.pick(action);
-    if (record) {
+    if (record && claimed) {
       this.history.record(action.id, actionId);
     }
-    return { action, response };
+    return { action, response, executionId: execId, deduplicated: !claimed };
   }
 }
 

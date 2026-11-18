@@ -85,7 +85,9 @@ export class HybridAddressDetector {
   }
 }
 
-export const REST_MODE_INACTIVITY_MS = 5 * 60 * 1000; // 5 minutes
+export const VISUAL_YAWN_INACTIVITY_MS = 75_000; // 75s drowsy / yawn visual cue
+export const VISUAL_SLEEP_INACTIVITY_MS = 90_000; // 90s visual sleep posture (voice remains ready)
+export const REST_MODE_INACTIVITY_MS = 5 * 60 * 1000; // 5 minutes silent REST_MODE
 
 /**
  * RestModeController:
@@ -121,3 +123,4 @@ export class RestModeController {
     return this.inRestMode;
   }
 }
+

@@ -1,0 +1,1445 @@
+# PROMPT MAESTRO — SOCIO
+## Auditoría integral, corrección de arquitectura, optimización, finalización del firmware, sistema visual e identidad gráfica
+
+### OBJETIVO GENERAL
+
+Actúa como arquitecto de software sénior, ingeniero full-stack, especialista en Google Gemini, sistemas multimodales, ESP32-S3, firmware ESP-IDF, bases de datos, Supabase, animación 2D, procesamiento de audio, diseño de interfaces y experiencia de usuario.
+
+Tu misión es realizar una auditoría técnica completa del proyecto SOCIO, corregir los problemas encontrados, implementar las mejoras necesarias y dejar preparada una arquitectura sólida, mantenible y escalable.
+
+SOCIO es un personaje virtual compartido por un grupo de amigos. Debe conversar, recordar, reaccionar, tener hábitos, ejecutar acciones mediante órdenes de voz y mostrar una personalidad propia.
+
+No quiero que construyas una aplicación nueva ni que sustituyas el proyecto existente por una plantilla.
+
+**Debes trabajar directamente sobre el código proporcionado, conservar todo lo que funciona y corregir o ampliar lo que esté incompleto.**
+
+El trabajo comprende:
+
+1. Auditoría integral del código.
+2. Corrección de errores y deficiencias.
+3. Consolidación de la arquitectura.
+4. Finalización de la comunicación con Waveshare.
+5. Mejora de Gemini y del procesamiento de voz.
+6. Mejora de SQLite y Supabase.
+7. Seguridad y autenticación.
+8. Consolidación del motor de comandos.
+9. Finalización del sistema de manos, objetos y animaciones.
+10. Mejora del aprendizaje autónomo.
+11. Creación de toda la iconografía de la aplicación web.
+12. Actualización de recursos gráficos, favicon e iconos PWA.
+13. Pruebas completas y documentación.
+
+---
+
+# FASE 1. AUDITORÍA COMPLETA DEL PROYECTO
+
+Antes de modificar nada, inspecciona todos los archivos y directorios.
+
+Presta especial atención a:
+
+- `src/`
+- `src/components/`
+- `src/audio/`
+- `src/hooks/`
+- `backend/src/`
+- `backend/src/api/`
+- `backend/src/gemini/`
+- `backend/src/live/`
+- `backend/src/memory/`
+- `backend/src/personality/`
+- `shared/`
+- `firmware/esp32s3/`
+- `tests/`
+- `public/`
+- `scripts/`
+- `server.ts`
+- `package.json`
+- `.env.example`
+- `README.md`
+
+Localiza también cualquier archivo que no encaje en estas rutas.
+
+## 1.1. Inspección
+
+Comprueba:
+
+- Código duplicado.
+- Funciones incompletas.
+- Dependencias innecesarias.
+- Funciones sin conexión con el resto del sistema.
+- Errores de tipado.
+- Problemas de concurrencia.
+- Gestión incorrecta de estados.
+- Suscripciones que no se liberan.
+- Fugas de memoria.
+- Errores de sincronización.
+- Excepciones que se ocultan.
+- Manejo insuficiente de errores.
+- Incompatibilidades entre web y firmware.
+- Componentes obsoletos.
+- Inconsistencias en los contratos de datos.
+
+No des por implementada una funcionalidad porque exista una clase o un archivo con su nombre.
+
+Comprueba si realmente está conectada y si se ejecuta.
+
+## 1.2. Informe inicial
+
+Antes de realizar cambios importantes, genera un inventario de:
+
+- Funcionalidades operativas.
+- Funcionalidades parcialmente implementadas.
+- Funcionalidades simuladas.
+- Funcionalidades sin implementar.
+- Errores detectados.
+- Riesgos técnicos.
+- Mejoras propuestas.
+
+Clasifica los problemas por prioridad:
+
+- P0: impide funcionar o provoca fallos graves.
+- P1: afecta a la fiabilidad o a funcionalidades principales.
+- P2: afecta a calidad, mantenimiento o experiencia.
+- P3: mejoras secundarias.
+
+Después continúa con la implementación. No te limites a entregar el diagnóstico.
+
+---
+
+# FASE 2. ARQUITECTURA Y HARDWARE
+
+Hardware de referencia:
+
+**Waveshare ESP32-S3-Touch-AMOLED-1.75C**
+
+Características de referencia:
+- Pantalla AMOLED circular de 1,75 pulgadas.
+- Resolución 466 × 466 píxeles.
+- ESP32-S3.
+- WiFi.
+- Bluetooth 5 LE.
+- Micrófonos integrados.
+- Sistema de audio.
+- Pantalla táctil.
+
+No presupongas que la placa incluye batería ni componentes que no se hayan verificado.
+
+## 2.1. Separación de responsabilidades
+
+Mantener cuatro capas:
+
+**Firmware local**
+- Cara.
+- Mano.
+- Objetos.
+- Animaciones.
+- Pantalla.
+- Táctil.
+- Audio.
+- Conexión.
+- Estados.
+- Funcionamiento básico offline.
+
+**Backend**
+- Gestión de sesiones.
+- Comunicación segura.
+- Autenticación de dispositivos.
+- Memoria.
+- Sincronización.
+- Validación de recursos.
+- Operaciones de base de datos.
+
+**Inteligencia artificial**
+- Gemini.
+- Conversación.
+- Comprensión semántica.
+- Intenciones.
+- Respuestas.
+- Interpretación contextual.
+- Creación de objetos y animaciones.
+
+**Interfaces**
+- Web.
+- Móvil.
+- Ordenador.
+- Dispositivo físico.
+
+La experiencia debe ser coherente entre plataformas, aunque cada una utilice un renderizador optimizado.
+
+No obligues al ESP32-S3 a ejecutar operaciones que deban realizarse en el backend.
+
+## 2.2. Arquitectura segura
+
+No incluir claves API permanentes en:
+- Firmware.
+- JavaScript público.
+- HTML.
+- Repositorios.
+- Archivos de configuración distribuidos.
+
+Utilizar el backend como intermediario seguro.
+
+Cuando la API lo permita, emplear credenciales efímeras y sesiones de corta duración.
+
+No inventar mecanismos de autenticación: comprobar los protocolos reales de Gemini y del servidor.
+
+---
+
+# FASE 3. CORREGIR EL FIRMWARE WAVESHARE
+
+<badge>PRIORIDAD P0</badge>
+
+La auditoría inicial ha detectado que el firmware incluido no tiene completado el flujo funcional de conexión, audio y control de periféricos.
+
+Debes verificar y completar los siguientes elementos.
+
+## 3.1. WiFi
+
+Implementar:
+- Inicialización.
+- Configuración de credenciales.
+- Conexión.
+- Reconexión automática.
+- Detección de pérdida de conexión.
+- Gestión de errores.
+- Estados de red.
+
+No bloquear la interfaz mientras se conecta.
+
+## 3.2. Pantalla
+
+Verificar el controlador real de la pantalla AMOLED y su compatibilidad con la placa.
+
+La inspección inicial identifica una referencia al controlador CO5300.
+
+Comprobar:
+- Inicialización.
+- Resolución.
+- Orientación.
+- Frecuencia de actualización.
+- Framebuffer.
+- DMA.
+- Memoria.
+- Renderizado.
+- Limpieza de pantalla.
+- Gestión de errores.
+
+No asumir que una pantalla está funcionando porque se haya dibujado una imagen en un entorno de simulación.
+
+## 3.3. Táctil
+
+Verificar el controlador CST9217 y completar:
+
+- Inicialización.
+- Lectura de coordenadas.
+- Detección de pulsación.
+- Debounce.
+- Gestión de dobles toques.
+- Interrupciones.
+- Recuperación ante errores.
+
+Toda la pantalla debe ser interactiva.
+
+## 3.4. Audio
+
+Completar el flujo real de audio:
+
+- Captura de micrófonos.
+- Conversión al formato requerido.
+- Gestión de buffers.
+- Transmisión.
+- Recepción.
+- Decodificación.
+- Reproducción por altavoz.
+- Sincronización.
+- Interrupciones.
+- Reconexión.
+
+La auditoría detectó que la recepción de audio todavía tenía pendiente la decodificación Base64 y la reproducción de fragmentos PCM.
+
+Resolverlo según el formato real utilizado por el backend.
+
+No introducir conversiones de formato innecesarias.
+
+## 3.5. WebSocket
+
+Completar la comunicación bidireccional:
+
+- Conexión.
+- Autenticación.
+- Recepción de eventos.
+- Transmisión de audio.
+- Recepción de audio.
+- Estados.
+- Reconexión.
+- Heartbeat.
+- Gestión de errores.
+- Cierre ordenado.
+
+El firmware debe incorporar el mecanismo de autenticación compartida definido en el backend.
+
+La variable `SOCIO_DEVICE_SHARED_SECRET` debe utilizarse mediante un mecanismo seguro compatible con el protocolo implementado.
+
+No incrustar su valor real en el código fuente.
+
+---
+
+# FASE 4. SEGURIDAD Y AUTENTICACIÓN
+
+La autenticación del servidor y de los dispositivos debe funcionar realmente.
+
+## 4.1. Secreto compartido
+
+La auditoría detectó que el servidor contempla `SOCIO_DEVICE_SHARED_SECRET`, pero el firmware incluido no envía ese secreto.
+
+Corregir ambos extremos.
+
+Comprobar:
+- Que el servidor exige el secreto cuando está configurado.
+- Que el firmware lo transmite de forma segura.
+- Que los dispositivos no autorizados son rechazados.
+- Que no se filtra en registros.
+- Que no aparece en respuestas públicas.
+- Que la conexión falla de forma controlada si la autenticación no es válida.
+
+No aceptar silenciosamente `CHANGE_ME_FOR_PRODUCTION`.
+
+Si falta una credencial obligatoria, mostrar un error de configuración claro.
+
+## 4.2. Autenticación de usuarios
+
+Revisar las rutas del backend.
+
+Comprobar qué endpoints necesitan:
+- Autenticación.
+- Autorización.
+- Validación de sesión.
+- Restricción por usuario.
+- Restricción por dispositivo.
+
+La autenticación de dispositivos no sustituye a la autenticación de usuarios.
+
+## 4.3. Supabase
+
+No utilizar una clave administrativa en el navegador.
+
+La `SUPABASE_SERVICE_ROLE_KEY` solo podrá existir en el backend.
+
+Comprobar RLS, políticas, permisos y aislamiento de datos.
+
+No confiar en el identificador de usuario enviado por el cliente sin verificar la sesión.
+
+---
+
+# FASE 5. BASE DE DATOS Y PERSISTENCIA
+
+La arquitectura actual contempla SQLite como almacenamiento local y Supabase como persistencia opcional.
+
+La arquitectura definitiva debe utilizar Supabase como almacenamiento centralizado de SOCIO, manteniendo SQLite cuando sea útil como almacenamiento local, caché o persistencia auxiliar.
+
+No eliminar SQLite sin analizar las dependencias existentes.
+
+## 5.1. SQLite
+
+Revisar:
+- Estructura.
+- Índices.
+- Transacciones.
+- Integridad.
+- Consultas.
+- Migraciones.
+- Concurrencia.
+- Persistencia.
+- Gestión de errores.
+
+La variable `SOCIO_DB_PATH` debe tener un valor configurable y una ruta válida.
+
+Comprobar que el directorio existe o se crea de forma segura.
+
+No asumir que el almacenamiento local del entorno de despliegue es persistente.
+
+## 5.2. Supabase
+
+Revisar:
+- Esquema PostgreSQL.
+- Relaciones.
+- Claves.
+- Índices.
+- Políticas RLS.
+- Funciones.
+- Operaciones de escritura.
+- Lectura.
+- Sincronización.
+- Migraciones.
+
+La memoria, los perfiles y los recursos compartidos deben estar disponibles para todos los dispositivos autorizados.
+
+## 5.3. Cola de sincronización
+
+La auditoría detectó que la cola registra errores y continúa, pero no proporciona suficientes garantías de que todos los datos terminen sincronizados.
+
+Implementar:
+
+- Cola persistente.
+- Reintentos controlados.
+- Backoff exponencial.
+- Identificadores idempotentes.
+- Confirmación de escritura.
+- Estado pendiente.
+- Estado sincronizado.
+- Estado fallido.
+- Reconciliación.
+- Recuperación tras reinicio.
+
+No marcar un recuerdo como sincronizado hasta que el servidor confirme la operación.
+
+No descartar silenciosamente datos que no se hayan podido enviar.
+
+## 5.4. Historial
+
+La carga actual de hasta 200 mensajes debe considerarse una carga de historial reciente, no una sincronización completa.
+
+Implementar paginación y recuperación progresiva cuando sea necesario.
+
+Evitar cargar conversaciones completas innecesariamente.
+
+---
+
+# FASE 6. MOTOR DE COMANDOS POR VOZ
+
+Esta es una funcionalidad central de SOCIO.
+
+Cuando alguien le diga:
+
+«Échate un cigarro».
+
+SOCIO debe reconocer la intención, responder con una frase propia y ejecutar realmente la acción visual.
+
+No debe limitarse a describir lo que va a hacer.
+
+## 6.1. Comprensión semántica
+
+Reconocer expresiones equivalentes:
+
+- «Échate un cigarro».
+- «Enciéndete uno».
+- «Vamos a fumar».
+- «Tómate una birra».
+- «Échate una cerveza».
+- «Prepárate un café».
+- «Ponte las gafas».
+- «Saluda a estos».
+- «Dale un aplauso».
+- «Échate una siesta».
+- «Ríete».
+- «Celébralo».
+
+La lista debe ser ampliable.
+
+## 6.2. Diferenciar órdenes y menciones
+
+No ejecutar una acción cuando alguien simplemente hable sobre ella.
+
+Ejemplos:
+
+- «Échate un cigarro» → ejecutar.
+- «Ayer me fumé uno» → no ejecutar.
+- «Estamos hablando de cervezas» → no ejecutar.
+- «¿Te apetece un café?» → interpretar el contexto y responder.
+
+Si no está seguro, preguntar o realizar una pequeña reacción facial.
+
+## 6.3. Motor centralizado
+
+Revisar `shared/commandToAction.ts` y los componentes relacionados.
+
+Crear o consolidar:
+
+- `IntentRecognizer`
+- `SemanticCommandParser`
+- `CommandContextAnalyzer`
+- `ActionRegistry`
+- `ActionResolver`
+- `ActionExecutor`
+- `ResponseGenerator`
+- `CommandPriorityManager`
+
+Cada acción debe contener:
+- Identificador.
+- Intención.
+- Sinónimos.
+- Frases de respuesta.
+- Objeto asociado.
+- Animación.
+- Sonidos.
+- Prioridad.
+- Duración.
+- Condiciones.
+- Interrupciones permitidas.
+
+## 6.4. Evitar ejecuciones duplicadas
+
+La arquitectura actual realiza evaluaciones en distintos momentos del turno.
+
+Unificar la resolución para evitar que Gemini y el motor determinista ejecuten dos veces la misma orden.
+
+Cada acción debe tener un `execution_id` único.
+
+Si dos sistemas reconocen la misma orden, deben compartir la misma ejecución.
+
+La acción debe empezar tan pronto como exista una intención suficientemente fiable, sin esperar innecesariamente a que Gemini termine de hablar.
+
+## 6.5. Respuestas de SOCIO
+
+Cada acción tendrá un repertorio de frases breves y canallas.
+
+Ejemplos:
+
+Fumar:
+- «Ahora sí que me has entendido».
+- «Venga, que llevo un rato esperando».
+- «No me lo digas dos veces».
+
+Cerveza:
+- «Eso ya es hablar mi idioma».
+- «Una fresquita no se rechaza».
+
+Café:
+- «Necesito esto para funcionar».
+- «Esto sí que es productividad».
+
+Las frases deben variar sin perder personalidad.
+
+---
+
+# FASE 7. SISTEMA DE MANOS Y OBJETOS
+
+Conservar y consolidar los módulos existentes:
+
+- `HandEngine`
+- `HandRenderer`
+- `ObjectEngine`
+- `CharacterEventsEngine`
+
+No crear motores duplicados si ya existen.
+
+## 7.1. Mano
+
+Características definitivas:
+
+- Una sola mano.
+- Tres dedos articulados y pulgar.
+- Blanco roto.
+- Plana.
+- Sin contorno.
+- Sin sombras.
+- Sin degradados.
+- Sin volumen 3D.
+- Sin muñeca ni antebrazo.
+- Tamaño pequeño.
+- Adaptable y reflejable.
+- Con personalidad propia.
+
+Debe manipular objetos con agarres variables.
+
+Puede aparecer desde cualquier borde y tapar partes de la cara cuando lo requiera la acción.
+
+No debe gesticular constantemente mientras SOCIO habla.
+
+## 7.2. Objetos
+
+Estética:
+- Cartoon.
+- 2D.
+- Colores sólidos.
+- SVG vectorial.
+- Fondo transparente.
+- Sin volumen 3D.
+- Sin sombras.
+
+Objetos iniciales:
+- Cigarro.
+- Botella de cerveza.
+- Taza de café.
+- Gafas.
+- Elementos de celebración.
+- Objetos futuros.
+
+Cada objeto debe tener una identidad visual reconocible y un sistema de movimiento coherente.
+
+La botella debe ser una botella, no una jarra ni una lata.
+
+El cigarro debe tener brasa naranja.
+
+La taza debe poder generar vapor.
+
+## 7.3. Validación SVG
+
+La validación actual debe reforzarse.
+
+No depender únicamente de expresiones regulares.
+
+Implementar un sanitizador basado en análisis XML con una lista permitida de elementos y atributos.
+
+Rechazar:
+- Scripts.
+- JavaScript.
+- Referencias externas.
+- Elementos no permitidos.
+- Recursos remotos.
+- Filtros costosos.
+- Archivos excesivos.
+- Dimensiones anómalas.
+- Contenido incompatible.
+
+Un objeto que falle la validación se descarta inmediatamente.
+
+---
+
+# FASE 8. MOTOR DE ANIMACIÓN Y APRENDIZAJE
+
+Consolidar:
+
+- `AnimationEngine`
+- `AnimationManager`
+- `ExpressionManager`
+- `ObjectAnimator`
+- `HandAnimator`
+- `EventScheduler`
+- `EventPriorityManager`
+- `EventCooldownManager`
+- `EventRandomizer`
+- `EventStateController`
+
+## 8.1. Animaciones
+
+Incorporar:
+- Parpadeos variables.
+- Dobles parpadeos.
+- Asimetría.
+- Ojos comprimidos.
+- Ojos expandidos.
+- Sonrisas ladeadas.
+- Bostezos.
+- Estornudos.
+- Risas.
+- Sorpresa.
+- Incredulidad.
+- Gestos de juicio.
+- Microexpresiones.
+
+Usar interpolaciones suaves, easing y tiempo independiente del FPS.
+
+## 8.2. Eventos
+
+Mantener:
+- Fumar.
+- Beber cerveza.
+- Tomar café.
+- Ponerse gafas.
+- Saludar.
+- Aplaudir.
+- Brindar.
+- Rascarse.
+- Bostezar.
+- Estornudar.
+- Reír.
+- Dormir.
+- Hipo.
+- Celebrar.
+
+No incluir comer pipas en ningún catálogo, herramienta, contrato ni documentación.
+
+## 8.3. Aprendizaje de animaciones
+
+La auditoría detectó que el sistema de evaluación actual utiliza comprobaciones numéricas superficiales que no demuestran que una animación funcione realmente.
+
+Sustituirlas por pruebas reales.
+
+Cada nueva animación debe pasar por:
+
+1. Validación estructural.
+2. Validación de seguridad.
+3. Previsualización.
+4. Renderizado.
+5. Evaluación visual.
+6. Evaluación de movimiento.
+7. Evaluación de rendimiento.
+8. Pruebas de interrupción.
+9. Compatibilidad.
+10. Incorporación automática si supera todos los criterios.
+
+La IA debe generar instrucciones declarativas de animación, no ejecutar código arbitrario.
+
+No permitir JavaScript, scripts SVG ni código nativo generado por Gemini.
+
+## 8.4. Retirada automática
+
+Si una animación validada comienza a fallar:
+- Detectar el fallo.
+- Deshabilitarla.
+- Retirarla de la biblioteca activa.
+- Registrar el motivo.
+- Recuperar un comportamiento seguro.
+
+La biblioteca central estará sincronizada entre dispositivos.
+
+No mantener un historial de versiones funcional para el usuario, pero sí registros técnicos mínimos para diagnóstico e integridad.
+
+---
+
+# FASE 9. SISTEMA DE SONIDO
+
+Crear o consolidar `CharacterSoundEngine`.
+
+Efectos:
+- Pop.
+- Boing.
+- Whoosh.
+- Tap.
+- Manipulación.
+- Transiciones.
+- Satisfacción.
+- Reacciones.
+
+Cada acción tendrá sonidos específicos.
+
+La secuencia sonora debe estar sincronizada con los movimientos importantes.
+
+Prioridades:
+1. Voz de SOCIO.
+2. Escucha y procesamiento.
+3. Efectos de acciones.
+4. Efectos secundarios.
+
+Implementar:
+- Ducking.
+- Volumen contextual.
+- Control de concurrencia.
+- Cancelación.
+- Sincronización.
+- Gestión de recursos.
+
+Los efectos no deben competir con la voz ni convertir SOCIO en un videojuego ruidoso.
+
+---
+
+# FASE 10. DETECCIÓN DE PARTICIPANTES Y MODO DESCANSO
+
+SOCIO debe poder estimar el número de participantes mediante señales acústicas temporales, sin cámara.
+
+No almacenar muestras de audio utilizadas para estimar participantes.
+
+No crear perfiles biométricos de voz.
+
+Si no puede estimar el grupo, utilizar una actividad neutral.
+
+## 10.1. Actividad espontánea
+
+Frecuencia relativamente alta, pero ponderada.
+
+Adaptarse a:
+- Actividad.
+- Participantes.
+- Contexto.
+- Hora.
+- Conversación.
+- Eventos recientes.
+
+Implementar cooldowns y evitar repeticiones.
+
+No iniciar hábitos durante una interacción activa.
+
+## 10.2. Detección de voz dirigida a SOCIO
+
+No exigir siempre que pronuncien su nombre.
+
+Implementar análisis local inicial y apoyo contextual de IA cuando sea necesario.
+
+No transmitir continuamente conversaciones ambientales a la nube.
+
+Si sospecha que le hablan:
+- Mostrar una expresión de atención.
+- Esperar cinco segundos.
+- Si alguien toca la pantalla, iniciar escucha.
+- Si nadie confirma, recuperar el estado anterior.
+
+## 10.3. Descanso
+
+Tras cinco minutos de inactividad, activar modo silencioso.
+
+No realizar acciones espontáneas ni efectos autónomos.
+
+Mantener la posibilidad de reactivación mediante interacción directa.
+
+Unificar los distintos temporizadores actuales:
+
+La auditoría detectó diferencias entre:
+- Cinco minutos para `REST_MODE`.
+- 75 segundos para inactividad prolongada.
+- 90 segundos para `SLEEPING`.
+
+Separar claramente:
+- Animación de sueño.
+- Inactividad visual.
+- Descanso silencioso.
+- Desconexión.
+
+No permitir que un bostezo o una animación de dormir desactive el sistema de voz.
+
+---
+
+# FASE 11. MÁQUINA DE ESTADOS E INTERRUPCIONES
+
+Revisar y consolidar la máquina de estados.
+
+Estados mínimos:
+
+- `IDLE`
+- `IDLE_ANIMATION`
+- `LISTENING`
+- `THINKING`
+- `SPEAKING`
+- `LAUGHING`
+- `SMOKING`
+- `DRINKING`
+- `COFFEE`
+- `SLEEPING`
+- `SURPRISED`
+- `TEASING`
+- `REST_MODE`
+- `OFFLINE`
+- `RECONNECTING`
+- `EVENT_INTERRUPT`
+
+Prioridad:
+
+1. Interacción humana.
+2. Escucha.
+3. Habla.
+4. Pensamiento.
+5. Reacción contextual.
+6. Animación autónoma.
+7. Hábito espontáneo.
+
+Una nueva interacción debe poder interrumpir cualquier evento.
+
+Cuando se interrumpa:
+- Detener los efectos sonoros.
+- Cancelar el movimiento.
+- Retirar objetos.
+- Cancelar partículas.
+- Liberar boca y mano.
+- Iniciar escucha inmediatamente.
+
+La retirada visual puede durar unos instantes, pero nunca retrasará la escucha.
+
+---
+
+# FASE 12. SINCRONIZACIÓN ENTRE PLATAFORMAS
+
+La web y el firmware deben utilizar contratos comunes.
+
+Revisar `shared/types.ts`.
+
+Crear contratos explícitos para:
+- Estados.
+- Acciones.
+- Eventos.
+- Objetos.
+- Animaciones.
+- Comandos.
+- Sonidos.
+- Errores.
+- Sincronización.
+
+No permitir que cada plataforma interprete de forma diferente una misma acción.
+
+La misma animación debe conservar su intención, secuencia y comportamiento.
+
+Cada plataforma podrá optimizar su renderizado y recursos.
+
+## Funcionamiento offline
+
+En desconexión:
+- Mantener recursos básicos locales.
+- Permitir las funciones esenciales.
+- No generar recursos nuevos.
+- No descargar objetos.
+- No iniciar sincronizaciones imposibles.
+- Recuperar la conexión automáticamente.
+
+Al reconectar:
+- Sincronizar.
+- Validar.
+- Resolver conflictos.
+- Evitar duplicados.
+- Recuperar operaciones pendientes.
+
+---
+
+# FASE 13. CREACIÓN COMPLETA DE LA ICONOGRAFÍA DE SOCIO
+
+Esta fase es obligatoria.
+
+No quiero que la aplicación continúe utilizando una mezcla de iconos genéricos, recursos antiguos y elementos gráficos sin coherencia.
+
+Debes realizar una auditoría de toda la iconografía existente y crear un sistema gráfico propio.
+
+## 13.1. Auditoría visual
+
+Inspecciona toda la aplicación web y localiza:
+
+- Iconos de navegación.
+- Botones.
+- Menús.
+- Ajustes.
+- Acciones.
+- Estados.
+- Notificaciones.
+- Conversación.
+- Memoria.
+- Dispositivos.
+- Administración.
+- Configuración.
+- Recursos de marca.
+- Favicon.
+- Iconos PWA.
+- Iconos de instalación.
+- Recursos externos.
+
+Identifica iconos:
+- Inconsistentes.
+- Duplicados.
+- Antiguos.
+- Genéricos.
+- Desproporcionados.
+- Con diferente grosor.
+- Con estilos mezclados.
+- De baja calidad.
+- Que no correspondan a la función real.
+
+## 13.2. Diseñar un sistema de iconografía original
+
+Crear una familia de iconos propia de SOCIO.
+
+Estética:
+- Minimalista.
+- Moderna.
+- Geométrica.
+- Limpia.
+- Reconocible.
+- Coherente.
+- Con personalidad.
+- Cartoon cuando corresponda.
+
+Mantener:
+- Grosor de línea uniforme.
+- Proporciones.
+- Terminaciones.
+- Esquinas.
+- Espaciado.
+- Alineación óptica.
+- Tamaños normalizados.
+
+No utilizar emojis como sustitutos de iconos funcionales.
+
+No mezclar indiscriminadamente bibliotecas de iconos.
+
+## 13.3. Catálogo de iconos
+
+Crear todos los iconos necesarios.
+
+**Navegación**
+- Inicio.
+- Volver.
+- Cerrar.
+- Menú.
+- Ajustes.
+- Perfil.
+- Historial.
+
+**Conversación**
+- Micrófono.
+- Escucha.
+- Voz.
+- Silencio.
+- Reproducción.
+- Pausa.
+- Interrupción.
+- Conexión.
+- Desconexión.
+
+**SOCIO**
+- Cara.
+- Expresiones.
+- Mano.
+- Objetos.
+- Animaciones.
+- Acciones.
+- Hábitos.
+- Memoria.
+- Personalidad.
+
+**Administración**
+- Usuarios.
+- Permisos.
+- Dispositivos.
+- Sincronización.
+- Base de datos.
+- Almacenamiento.
+- Seguridad.
+- Configuración.
+
+**Estados**
+- Correcto.
+- Advertencia.
+- Error.
+- Pendiente.
+- Cargando.
+- Offline.
+- Sincronizado.
+- No sincronizado.
+
+Añadir cualquier icono que realmente necesite el código existente.
+
+## 13.4. Sistema centralizado
+
+Crear un catálogo centralizado y reutilizable.
+
+Cada icono debe tener:
+- Identificador.
+- Nombre.
+- Categoría.
+- Descripción.
+- Componente o archivo.
+- Tamaños.
+- Variantes.
+- Colores permitidos.
+
+Utilizar SVG vectorial siempre que sea apropiado.
+
+Los componentes deben permitir cambiar un icono de forma centralizada sin modificar manualmente todas sus apariciones.
+
+## 13.5. Recursos externos
+
+Priorizar iconos originales.
+
+Si se utilizan recursos externos:
+- Verificar su licencia.
+- Verificar su procedencia.
+- Utilizar bibliotecas mantenidas.
+- Adaptar el estilo.
+- Evitar dependencias innecesarias.
+- Evitar duplicados.
+
+No descargar recursos de procedencia desconocida.
+
+## 13.6. Favicon y recursos de aplicación
+
+Revisar y actualizar:
+- `public/icon.svg`.
+- Favicon.
+- `apple-touch-icon`.
+- Iconos PWA.
+- Iconos maskable.
+- Recursos de instalación.
+- Recursos gráficos de marca.
+- Pantallas de carga.
+- Estados vacíos.
+
+El diseño debe mantener la identidad original de SOCIO.
+
+No modificar la cara para convertirla en un símbolo genérico.
+
+Comprobar que `scripts/generate-pwa-icons.mjs` produce recursos correctos y que las rutas de `index.html` y el manifiesto apuntan a los archivos adecuados.
+
+## 13.7. Integración real
+
+No basta con generar los SVG.
+
+Debes sustituir los iconos antiguos en los componentes reales.
+
+Verificar:
+- Todas las rutas.
+- Todos los tamaños.
+- Estados activos.
+- Estados deshabilitados.
+- Contraste.
+- Accesibilidad.
+- Escalado.
+- Móvil.
+- Tablet.
+- Escritorio.
+- Modo claro y oscuro si existe.
+
+Eliminar referencias antiguas solo cuando hayan sido sustituidas correctamente.
+
+## 13.8. Catálogo visual final
+
+Crear una página o sección de previsualización de iconos para poder revisar toda la iconografía de SOCIO en un único lugar.
+
+Debe mostrar:
+- Nombre.
+- Identificador.
+- Categoría.
+- Icono.
+- Variantes.
+- Tamaños.
+
+Esta vista será una herramienta de revisión, no un elemento obligatorio de la interfaz principal.
+
+---
+
+# FASE 14. IDENTIDAD VISUAL Y EXPERIENCIA DE USUARIO
+
+Conservar la identidad visual actual de SOCIO.
+
+La cara física debe seguir siendo:
+
+- Fondo negro.
+- Dos ojos blancos orgánicos.
+- Sin pupilas.
+- Sin cejas permanentes.
+- Boca blanca sencilla.
+- Sin nariz.
+- Sin orejas.
+- Sin elementos permanentes adicionales.
+
+La pantalla física debe mostrar exclusivamente la cara y los elementos temporales de sus animaciones.
+
+No introducir:
+- Menús.
+- Botones.
+- Iconos.
+- Textos.
+- Indicadores.
+- Barras inferiores.
+- Campos de escritura.
+
+En la aplicación web sí pueden existir controles e iconografía, pero deben mantener una estética coherente.
+
+No realizar un rediseño general de la interfaz sin necesidad.
+
+No modificar elementos visuales que ya estén aprobados por el usuario, salvo que exista un problema funcional demostrado.
+
+---
+
+# FASE 15. RENDIMIENTO Y OPTIMIZACIÓN
+
+La estabilidad de voz y comunicación es prioritaria.
+
+Medir:
+- FPS.
+- RAM.
+- PSRAM.
+- Heap.
+- DMA.
+- Framebuffer.
+- Latencia de audio.
+- Tiempo de respuesta.
+- Tiempo de interrupción.
+- Reconexión.
+- Carga de objetos.
+- Coste de animaciones.
+
+Objetivo aspiracional de animación: 24–30 FPS si el hardware lo permite.
+
+No garantizarlo sin medir.
+
+Optimizar:
+- Reutilización de partículas.
+- Buffers.
+- Caché.
+- Carga SVG.
+- Renderizado.
+- Gestión de memoria.
+- Procesos en segundo plano.
+
+No crear asignaciones continuas de memoria durante animaciones.
+
+No comprometer el audio para mejorar los gráficos.
+
+---
+
+# FASE 16. VARIABLES DE ENTORNO Y DESPLIEGUE
+
+Revisar `.env.example`, `server.ts` y la configuración de despliegue.
+
+Comprobar:
+
+`PORT`
+
+Puerto HTTP del servidor.
+
+`SOCIO_DB_PATH`
+
+Ruta de SQLite.
+
+`SOCIO_DEVICE_SHARED_SECRET`
+
+Secreto compartido para autenticar dispositivos.
+
+`DISABLE_HMR`
+
+Configuración de recarga durante desarrollo.
+
+`NODE_ENV`
+
+Entorno de ejecución.
+
+Revisar también las variables reales de Gemini y Supabase que utilice el proyecto.
+
+No inventar variables ni asumir que existen.
+
+Para cada variable:
+- Indicar su función.
+- Determinar si es obligatoria.
+- Indicar dónde debe configurarse.
+- Indicar si es pública o secreta.
+- Establecer un valor de ejemplo seguro cuando proceda.
+
+No mostrar valores reales de secretos.
+
+No sustituir secretos existentes por valores inventados.
+
+No sobrescribir configuraciones de producción sin autorización.
+
+---
+
+# FASE 17. PRUEBAS COMPLETAS
+
+No considerar terminado un módulo porque compile o porque exista su archivo.
+
+## 17.1. Pruebas de aplicación
+
+Ejecutar:
+- Instalación de dependencias.
+- TypeScript.
+- Linter si existe.
+- Build.
+- Tests.
+- Comprobaciones de rutas.
+- Comprobaciones de recursos.
+- Validación de configuración.
+
+No cambiar arbitrariamente las versiones de dependencias.
+
+No eliminar tests para conseguir que la suite pase.
+
+## 17.2. Pruebas de comandos
+
+Comprobar:
+- «Échate un cigarro».
+- «Enciéndete uno».
+- «Tómate una birra».
+- «Prepárate un café».
+- «Ponte las gafas».
+- «Saluda a estos».
+- «Dale un aplauso».
+- «Échate una siesta».
+- «Ríete».
+- «Celébralo».
+
+Comprobar también:
+- Sinónimos.
+- Frases coloquiales.
+- Variaciones gramaticales.
+- Conversaciones sobre acciones.
+- Órdenes ambiguas.
+- Órdenes simultáneas.
+- Órdenes durante otros eventos.
+
+Cada petición debe producir como máximo una ejecución válida.
+
+## 17.3. Pruebas de interrupción
+
+Interrumpir durante:
+- Movimiento de mano.
+- Manipulación de objetos.
+- Humo.
+- Efectos sonoros.
+- Habla.
+- Pensamiento.
+- Escucha.
+
+Comprobar que no quedan objetos, partículas ni sonidos residuales.
+
+## 17.4. Pruebas de base de datos
+
+Comprobar:
+- Escritura.
+- Lectura.
+- Reintentos.
+- Persistencia.
+- Sincronización.
+- Reconciliación.
+- Concurrencia.
+- Integridad.
+- Reinicios.
+- Datos duplicados.
+
+## 17.5. Pruebas de seguridad
+
+Comprobar:
+- Autenticación de dispositivos.
+- Autenticación de usuarios.
+- RLS.
+- Protección de secretos.
+- Protección de endpoints.
+- Validación SVG.
+- Control de permisos.
+
+## 17.6. Pruebas de firmware
+
+Cuando el entorno lo permita:
+- Compilar ESP-IDF.
+- Verificar dependencias.
+- Verificar inicialización de pantalla.
+- Verificar táctil.
+- Verificar WiFi.
+- Verificar WebSocket.
+- Verificar audio.
+
+Si no existe hardware físico, no afirmar que la prueba física se ha superado.
+
+## 17.7. Pruebas visuales
+
+Revisar:
+- Cara.
+- Mano.
+- Objetos.
+- Animaciones.
+- Iconografía.
+- Favicon.
+- Recursos PWA.
+- Diferentes tamaños de pantalla.
+- Estados de error.
+- Estados offline.
+
+No considerar terminada la iconografía hasta comprobar su integración en la aplicación real.
+
+---
+
+# FASE 18. DOCUMENTACIÓN Y ENTREGA
+
+Actualizar:
+- README.
+- Documentación de arquitectura.
+- Variables de entorno.
+- Configuración de Supabase.
+- Configuración del firmware.
+- Contratos compartidos.
+- Catálogo de iconos.
+- Sistema de animaciones.
+- Sistema de comandos.
+- Procedimiento de pruebas.
+
+Crear un documento de arquitectura que explique cómo se comunican:
+
+Gemini → Backend → Supabase → Web / Waveshare.
+
+Y cómo funcionan:
+
+Comando de voz → Intención → Acción → Respuesta → Animación → Sonido.
+
+Entregar un informe final con:
+
+1. Errores detectados.
+2. Errores corregidos.
+3. Archivos modificados.
+4. Archivos nuevos.
+5. Funcionalidades completadas.
+6. Funcionalidades que siguen incompletas.
+7. Pruebas ejecutadas.
+8. Pruebas superadas.
+9. Pruebas fallidas.
+10. Limitaciones del hardware.
+11. Variables de entorno necesarias.
+12. Cambios de base de datos.
+13. Cambios de iconografía.
+14. Riesgos pendientes.
+
+---
+
+# FASE 19. REGLAS DE EJECUCIÓN
+
+Estas reglas son obligatorias durante todo el trabajo:
+
+1. No reconstruir SOCIO desde cero.
+2. No eliminar funcionalidades existentes sin justificación.
+3. No cambiar la personalidad.
+4. No rediseñar la cara.
+5. No añadir elementos visuales permanentes a la pantalla física.
+6. No incluir comer pipas.
+7. No utilizar código generado por IA sin validación.
+8. No exponer claves ni secretos.
+9. No ocultar errores.
+10. No inventar resultados de pruebas.
+11. No introducir dependencias innecesarias.
+12. No sustituir módulos funcionales por simulaciones.
+13. No considerar implementado un módulo por tener sus archivos.
+14. No sacrificar voz y estabilidad por animaciones.
+15. No modificar configuraciones de producción sin comprobar su alcance.
+16. No realizar migraciones destructivas sin protección y copia de seguridad.
+17. No modificar el valor real de `SOCIO_DEVICE_SHARED_SECRET`.
+18. No eliminar datos existentes de usuarios, memoria o conversaciones.
+19. No sustituir iconos aprobados sin comprobar el resultado.
+20. No dar por terminado el trabajo hasta verificar la integración de los módulos.
+
+Si necesitas tomar decisiones técnicas, elige la solución más sencilla, robusta, mantenible y compatible con la arquitectura existente.
+
+Cuando una característica no sea viable, explica la limitación y ofrece una alternativa.
+
+---
+
+# RESULTADO FINAL ESPERADO
+
+Quiero un SOCIO técnicamente sólido y visualmente coherente.
+
+Un sistema en el que:
+
+- La aplicación web funcione correctamente.
+- El backend esté protegido.
+- Supabase conserve y sincronice la memoria.
+- Gemini converse con naturalidad.
+- La Waveshare pueda conectarse realmente.
+- El audio sea bidireccional.
+- La pantalla responda al tacto.
+- La cara tenga personalidad.
+- La mano manipule objetos.
+- Las acciones se ejecuten mediante órdenes habladas.
+- Los sonidos estén sincronizados.
+- Los eventos espontáneos sean naturales.
+- Las animaciones nuevas pasen pruebas reales.
+- Todos los dispositivos compartan el mismo comportamiento.
+- La aplicación tenga una iconografía original y completa.
+- Favicon y recursos PWA mantengan la identidad gráfica.
+- El proyecto sea mantenible y ampliable.
+
+**No quiero solamente más código. Quiero que las piezas que ya existen funcionen juntas, que las que están incompletas se terminen y que el resultado pueda utilizarse de verdad.**
+
+## ORDEN DE TRABAJO
+
+Trabaja en este orden:
+
+1. Auditoría completa.
+2. Identificación de riesgos y dependencias.
+3. Corrección de problemas P0.
+4. Seguridad y persistencia.
+5. Finalización del firmware.
+6. Unificación de comandos, estados y eventos.
+7. Integración de manos, objetos y animaciones.
+8. Validación del aprendizaje autónomo.
+9. Creación e integración de toda la iconografía.
+10. Actualización de favicon y recursos PWA.
+11. Optimización.
+12. Pruebas.
+13. Documentación.
+14. Informe final.
+
+No te detengas después del diagnóstico. Implementa las correcciones que sean posibles dentro del entorno disponible.
+
+Si alguna fase depende de credenciales, hardware, permisos o servicios externos que no están disponibles, completa todo lo que sí puedas, documenta exactamente qué falta y no simules haberlo ejecutado.
+
+**El criterio definitivo de éxito es que SOCIO funcione como un personaje virtual real, coherente y fiable, no como una colección de módulos independientes.**

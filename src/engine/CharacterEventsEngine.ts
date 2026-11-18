@@ -279,6 +279,7 @@ export class CharacterEventsEngine {
   public readonly scheduler = new EventScheduler();
 
   private activeRun: ActiveRun | null = null;
+  private executedIds = new Map<string, number>();
   private customSpecs = new Map<string, DeclarativeAnimationSpec>();
   private handEngine: HandEngine;
   private soundEngine: CharacterSoundEngine | null;
@@ -313,8 +314,19 @@ export class CharacterEventsEngine {
     priority?: number;
     cooldownMs?: number;
     nowMs?: number;
+    executionId?: string;
   }): boolean {
     const nowMs = params.nowMs ?? Date.now();
+    if (params.executionId) {
+      for (const [k, ts] of this.executedIds.entries()) {
+        if (nowMs - ts > 30_000) this.executedIds.delete(k);
+      }
+      if (this.executedIds.has(params.executionId)) {
+        return false;
+      }
+      this.executedIds.set(params.executionId, nowMs);
+    }
+
     const incomingPriority =
       params.priority ?? (params.category === 'commanded' ? 76 : params.category === 'contextual' ? 58 : 38);
 
@@ -1104,3 +1116,6 @@ export class CharacterEventsEngine {
     };
   }
 }
+
+export class EventStateController extends CharacterEventsEngine {}
+

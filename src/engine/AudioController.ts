@@ -1,4 +1,6 @@
-import { SocioAudioEngine } from '../audio/liveAudioEngine.ts';
+import { type BufferedVoiceCaptureResult, SocioAudioEngine } from '../audio/liveAudioEngine.ts';
+
+export type { BufferedVoiceCaptureResult };
 
 export class AudioController {
   private engine: SocioAudioEngine;
@@ -11,11 +13,23 @@ export class AudioController {
     this.engine.setRmsListener(cb);
   }
 
+  public unlockOutputAudio(): void {
+    this.engine.unlockOutputAudio();
+  }
+
   public startMicCapture(
     onPcmBase64: (base64: string) => void,
     vadGate?: (samples: Float32Array, isPlaying: boolean) => boolean
   ): Promise<void> {
     return this.engine.startMicCapture(onPcmBase64, vadGate);
+  }
+
+  public startBufferedMicCapture(): Promise<void> {
+    return this.engine.startBufferedMicCapture();
+  }
+
+  public stopBufferedMicCapture(): BufferedVoiceCaptureResult {
+    return this.engine.stopBufferedMicCapture();
   }
 
   public stopMicCapture(): void {

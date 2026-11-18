@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, X } from 'lucide-react';
+import { SocioIcon } from './icons/SocioIcons.tsx';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 
 export const PWAInstallButton: React.FC = () => {
@@ -15,7 +15,7 @@ export const PWAInstallButton: React.FC = () => {
         onClick={install}
         className="inline-flex items-center gap-2 rounded-lg bg-[#FF7900] px-3 py-2 text-xs font-semibold text-[#080808] hover:bg-[#ff8c24] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
       >
-        <Download className="w-4 h-4" />
+        <SocioIcon name="download" size={16} />
         Instalar app
       </button>
     );
@@ -29,7 +29,7 @@ export const PWAInstallButton: React.FC = () => {
           onClick={() => setShowIOSGuide(true)}
           className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#171717] px-3 py-2 text-xs font-medium text-white hover:border-[#FF7900]/60 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
         >
-          <Download className="w-4 h-4 text-[#FF7900]" />
+          <SocioIcon name="download" size={16} className="text-[#FF7900]" />
           Instalar en iPhone
         </button>
 
@@ -44,7 +44,7 @@ export const PWAInstallButton: React.FC = () => {
                   className="p-2 text-neutral-400 hover:text-white"
                   aria-label="Cerrar"
                 >
-                  <X className="w-5 h-5" />
+                  <SocioIcon name="close" size={20} />
                 </button>
               </div>
               <ol className="mt-3 space-y-2 text-sm text-neutral-300">

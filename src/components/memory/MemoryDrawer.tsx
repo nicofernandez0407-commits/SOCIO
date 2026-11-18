@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Check, Lock, Plus, Search, Trash2, Users, X, Edit3 } from 'lucide-react';
 import type {
   MemberProfile,
   MemoryCategorySlug,
@@ -7,6 +6,7 @@ import type {
   MemoryScope,
   PendingMemoryItem,
 } from '../../../shared/types.ts';
+import { SocioIcon } from '../icons/SocioIcons.tsx';
 
 interface MemoryDrawerProps {
   open: boolean;
@@ -154,7 +154,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-neutral-400 hover:bg-white/5 hover:text-white"
             aria-label="Cerrar memoria"
           >
-            <X className="w-5 h-5" />
+            <SocioIcon name="close" size={20} />
           </button>
         </div>
 
@@ -175,7 +175,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                       onClick={() => handleResolvePending(p.id, true, 'collective')}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF7900] px-3 py-1.5 text-xs font-semibold text-[#080808] whitespace-nowrap shrink-0"
                     >
-                      <Users className="w-3.5 h-3.5" />
+                      <SocioIcon name="users" size={14} />
                       Guardar en grupo
                     </button>
                     <button
@@ -183,7 +183,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                       onClick={() => handleResolvePending(p.id, true, 'private')}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15 whitespace-nowrap shrink-0"
                     >
-                      <Lock className="w-3.5 h-3.5" />
+                      <SocioIcon name="lock" size={14} />
                       Solo privado
                     </button>
                     <button
@@ -222,7 +222,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
               onClick={() => setShowAdd((v) => !v)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171717] px-3 py-2 text-xs font-medium text-white hover:border-[#FF7900]/60 whitespace-nowrap shrink-0 min-h-[40px]"
             >
-              <Plus className="w-3.5 h-3.5 text-[#FF7900]" />
+              <SocioIcon name="plus" size={14} className="text-[#FF7900]" />
               Añadir
             </button>
           </div>
@@ -230,7 +230,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
           {/* Semantic Search */}
           <form onSubmit={handleSearch} className="flex gap-2">
             <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-500" />
+              <SocioIcon name="search" size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
               <input
                 type="text"
                 value={searchQuery}
@@ -342,7 +342,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                         className="p-2 text-neutral-500 hover:text-white"
                         aria-label="Corregir recuerdo"
                       >
-                        <Edit3 className="w-4 h-4" />
+                        <SocioIcon name="edit" size={16} />
                       </button>
                       <button
                         type="button"
@@ -350,7 +350,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                         className="p-2 text-neutral-500 hover:text-[#FF5A4E]"
                         aria-label="Olvidar recuerdo"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <SocioIcon name="trash" size={16} />
                       </button>
                     </div>
                   </div>
@@ -376,7 +376,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                           onClick={() => handleSaveEdit(mem.id)}
                           className="inline-flex items-center gap-1 rounded-lg bg-[#FF7900] px-3 py-1 text-xs font-semibold text-[#080808]"
                         >
-                          <Check className="w-3.5 h-3.5" />
+                          <SocioIcon name="check" size={14} />
                           Guardar
                         </button>
                       </div>

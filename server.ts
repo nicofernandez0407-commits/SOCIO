@@ -56,9 +56,17 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
 
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   const db = new SocioDatabase();
+  const syncStatus = await db.initCloudSync();
+  if (syncStatus.mode === 'supabase') {
+    console.log('SOCIO persistence: Supabase PostgreSQL activo e hidratado.');
+  } else if (syncStatus.warning) {
+    console.warn(`SOCIO persistence: modo SQLite local (aviso Supabase: ${syncStatus.warning})`);
+  } else {
+    console.log('SOCIO persistence: modo SQLite local (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY no configuradas).');
+  }
   app.use('/api', createApiRouter(db));
 
   attachLiveWebSocketServer(httpServer, db);

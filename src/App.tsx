@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Brain, MessageSquare, Settings, X } from 'lucide-react';
 import {
   DEFAULT_SMOKING_CONFIG,
   type CharacterEventId,
@@ -13,16 +12,38 @@ import {
   type SmokingConfig,
   type SmokingPhase,
   type SocioExpression,
+  type SyncQueueStatus,
   type VoiceConfigState,
 } from '../shared/types.ts';
 import { FaceAnimationEngine } from './components/avatar/FaceAnimationEngine.tsx';
+import {
+  type DegradedSpeechBubbleData,
+  resolveSpeechBubbleVisibility,
+  SpeechBubble,
+} from './components/avatar/SpeechBubble.tsx';
 import { HistoryDrawer } from './components/conversation/HistoryDrawer.tsx';
+import { SocioIcon } from './components/icons/SocioIcons.tsx';
 import { MemoryDrawer } from './components/memory/MemoryDrawer.tsx';
 import { VoiceLabAndSettingsDrawer } from './components/settings/VoiceLabAndSettingsDrawer.tsx';
 import { AudioSyncController } from './engine/AudioSyncController.ts';
 import { sharedSoundEngine } from './engine/CharacterSoundEngine.ts';
 import { useConversationStateMachine } from './engine/ConversationState.ts';
 import { useTouchController } from './engine/TouchController.ts';
+
+function sanitizeUiErrorMessage(raw: string | null | undefined): string {
+  const msg = (raw || '').trim();
+  if (!msg) return 'Error temporal al comunicar con SOCIO. Inténtalo de nuevo.';
+  if (
+    msg.startsWith('{') ||
+    /"code"\s*:\s*503|UNAVAILABLE|high demand|overloaded|try again later/i.test(msg)
+  ) {
+    return 'Los servidores de Gemini tienen un pico de demanda ahora mismo. Pulsa Reintentar en unos segundos.';
+  }
+  if (/"code"\s*:\s*429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg)) {
+    return 'Límite temporal de peticiones en Gemini. Espera un momento y pulsa Reintentar.';
+  }
+  return msg;
+}
 
 function getOrCreateDeviceId(): string {
   const key = 'socio_device_id';
@@ -84,7 +105,15 @@ export default function App() {
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [degradedBubble, setDegradedBubble] = useState<DegradedSpeechBubbleData | null>(null);
+  const [lastRetryTurn, setLastRetryTurn] = useState<
+    | { kind: 'text'; text: string }
+    | { kind: 'voice'; wavBase64: string; mimeType: string }
+    | null
+  >(null);
   const [sendingText, setSendingText] = useState(false);
+  const [pttListening, setPttListening] = useState(false);
+  const [sendingVoice, setSendingVoice] = useState(false);
   const [volume, setVolume] = useState(0.9);
   const [openDrawer, setOpenDrawer] = useState<'none' | 'history' | 'memory' | 'settings'>('none');
 
@@ -107,9 +136,23 @@ export default function App() {
   const [smokingTestSignal, setSmokingTestSignal] = useState(0);
   const [smokingInterruptSignal, setSmokingInterruptSignal] = useState(0);
   const [smokingTouchAbortSignal, setSmokingTouchAbortSignal] = useState(0);
+  const [messagesHasMore, setMessagesHasMore] = useState(false);
+  const [messagesNextCursor, setMessagesNextCursor] = useState<string | null>(null);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
+  const [supabaseStatus, setSupabaseStatus] = useState<SyncQueueStatus | null>(null);
+  const [syncingRetry, setSyncingRetry] = useState(false);
   const commandSeqRef = useRef(0);
+  const seenExecutionIdsRef = useRef<Set<string>>(new Set());
 
-  const dispatchCommandAction = useCallback((eventId: CharacterEventId) => {
+  const dispatchCommandAction = useCallback((eventId: CharacterEventId, executionId?: string) => {
+    if (executionId) {
+      if (seenExecutionIdsRef.current.has(executionId)) return;
+      seenExecutionIdsRef.current.add(executionId);
+      if (seenExecutionIdsRef.current.size > 120) {
+        const first = seenExecutionIdsRef.current.values().next().value;
+        if (first) seenExecutionIdsRef.current.delete(first);
+      }
+    }
     commandSeqRef.current += 1;
     setActiveCommandAction({ eventId, seq: commandSeqRef.current });
   }, []);
@@ -160,6 +203,9 @@ export default function App() {
   const isPlayingAudioRef = useRef<boolean>(false);
   const wasPlayingRef = useRef<boolean>(false);
   const micActiveRef = useRef<boolean>(false);
+  const pttListeningRef = useRef<boolean>(false);
+  const wsUnsupportedRef = useRef<boolean>(false);
+  const wsEverOpenedRef = useRef<boolean>(false);
   const suppressAudioTurnRef = useRef<boolean>(false);
   const vadActiveRef = useRef<boolean>(false);
   const lastVoiceOrTurnMsRef = useRef<number>(Date.now());
@@ -169,6 +215,10 @@ export default function App() {
   useEffect(() => {
     micActiveRef.current = micActive;
   }, [micActive]);
+
+  useEffect(() => {
+    pttListeningRef.current = pttListening;
+  }, [pttListening]);
 
   const activeMember = members.find((m) => m.id === activeMemberId) || null;
 
@@ -256,10 +306,13 @@ export default function App() {
         const data = await stateRes.json();
         setMembers(data.members || []);
         setMessages(data.messages || []);
+        setMessagesHasMore(Boolean(data.messagesPagination?.hasMore));
+        setMessagesNextCursor(data.messagesPagination?.nextCursor ?? null);
         setPendingMemories(data.pendingMemories || []);
         if (data.personality) setPersonality(data.personality);
         if (data.voice) setVoiceConfig(data.voice);
         if (data.devices) setDevices(data.devices);
+        if (data.supabase) setSupabaseStatus(data.supabase);
       }
       if (memRes.ok) {
         const mData = await memRes.json();
@@ -270,6 +323,46 @@ export default function App() {
     }
   }, [activeMemberId, scope]);
 
+  const loadOlderMessages = useCallback(async () => {
+    if (!navigator.onLine || loadingMoreMessages || !messagesHasMore || !messagesNextCursor) return;
+    setLoadingMoreMessages(true);
+    try {
+      const qs = new URLSearchParams({
+        scope,
+        before: messagesNextCursor,
+        limit: '30',
+      });
+      if (activeMemberId) qs.set('memberId', activeMemberId);
+      const res = await fetch(`/api/messages?${qs.toString()}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const older: ChatMessageItem[] = data.messages || [];
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const uniqueOlder = older.filter((m) => !seen.has(m.id));
+        return [...uniqueOlder, ...prev];
+      });
+      setMessagesHasMore(Boolean(data.hasMore));
+      setMessagesNextCursor(data.nextCursor ?? null);
+    } finally {
+      setLoadingMoreMessages(false);
+    }
+  }, [activeMemberId, loadingMoreMessages, messagesHasMore, messagesNextCursor, scope]);
+
+  const handleRetrySync = useCallback(async () => {
+    if (!navigator.onLine || syncingRetry) return;
+    setSyncingRetry(true);
+    try {
+      const res = await fetch('/api/sync/retry', { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.supabase) setSupabaseStatus(data.supabase);
+      }
+    } finally {
+      setSyncingRetry(false);
+    }
+  }, [syncingRetry]);
+
   useEffect(() => {
     void refreshState();
     const isMobile = /iphone|ipad|ipod|android/i.test(navigator.userAgent);
@@ -279,7 +372,7 @@ export default function App() {
       body: JSON.stringify({
         id: deviceIdRef.current,
         name: hardwarePureMode ? 'Waveshare 466x466 Sim' : isMobile ? 'Móvil Web' : 'Escritorio Web',
-        kind: hardwarePureMode ? 'waveshare_esp32s3' : isMobile ? 'web_mobile' : 'web_desktop',
+        kind: isMobile ? 'web_mobile' : 'web_desktop',
       }),
     }).catch(() => {});
   }, [hardwarePureMode, refreshState]);
@@ -305,6 +398,11 @@ export default function App() {
       clearInterval(keepaliveTimerRef.current);
       keepaliveTimerRef.current = null;
     }
+    if (pttListeningRef.current) {
+      pttListeningRef.current = false;
+      setPttListening(false);
+      audioSyncRef.current?.stopBufferedListening();
+    }
     audioSyncRef.current?.stopListening();
     audioSyncRef.current?.interruptPlayback();
     setMicActive(false);
@@ -318,9 +416,218 @@ export default function App() {
     }
   }, [setBehaviorState, setExpression]);
 
+  const startPushToTalk = useCallback(async () => {
+    if (!navigator.onLine) {
+      setBehaviorState('OFFLINE');
+      setErrorBanner('Sin conexión a internet para hablar con SOCIO.');
+      return;
+    }
+    if (sendingVoice) return;
+
+    touchActivity();
+    setErrorBanner(null);
+    sharedSoundEngine.stopAll();
+    setSmokingTouchAbortSignal((n) => n + 1);
+    audioSyncRef.current?.interruptPlayback();
+    audioSyncRef.current?.unlockPlayback();
+
+    shouldKeepLiveRef.current = false;
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (keepaliveTimerRef.current) {
+      clearInterval(keepaliveTimerRef.current);
+      keepaliveTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      wsRef.current.onclose = null;
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    setLiveConnected(false);
+    setLiveConnecting(false);
+    setMicActive(false);
+
+    try {
+      await audioSyncRef.current?.startBufferedListening();
+      pttListeningRef.current = true;
+      setPttListening(true);
+      setBehaviorState('LISTENING');
+      setExpression('escuchando');
+      setExplicitGaze('center');
+    } catch {
+      pttListeningRef.current = false;
+      setPttListening(false);
+      setBehaviorState(navigator.onLine ? 'IDLE' : 'OFFLINE');
+      setExpression('normal');
+      setErrorBanner('No se pudo acceder al micrófono. Revisa los permisos del navegador.');
+    }
+  }, [sendingVoice, setBehaviorState, setExplicitGaze, setExpression, touchActivity]);
+
+  const submitVoiceClip = useCallback(
+    async (wavBase64: string, mimeType: string) => {
+      if (!navigator.onLine) {
+        setBehaviorState('OFFLINE');
+        setErrorBanner('Sin conexión a internet para emitir el mensaje.');
+        return;
+      }
+
+      touchActivity();
+      setSendingVoice(true);
+      setBehaviorState('THINKING');
+      setExpression('pensando');
+      setExplicitGaze('up');
+      setErrorBanner(null);
+
+      try {
+        const shouldSpeak = volume > 0.02;
+        const res = await fetch('/api/voice-turn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            memberId: activeMemberId,
+            deviceId: deviceIdRef.current,
+            scope,
+            audioBase64: wavBase64,
+            mimeType,
+            withAudio: shouldSpeak,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Error procesando el mensaje de voz.');
+        }
+
+        setLastRetryTurn(null);
+
+        if (data.silent) {
+          setExpression('normal');
+          setExplicitGaze('center');
+          setBehaviorState('IDLE');
+          return;
+        }
+
+        if (data.pendingMemories) setPendingMemories(data.pendingMemories);
+        if (data.libraryUpdated) setLibrarySyncSignal((n) => n + 1);
+        if (data.characterAction?.eventId) {
+          dispatchCommandAction(
+            data.characterAction.eventId as CharacterEventId,
+            data.characterAction.executionId
+          );
+        }
+
+        const hasAudio = Boolean(data.audio?.wavBase64);
+        const showBubble = resolveSpeechBubbleVisibility({
+          audioDegraded: Boolean(data.audioDegraded),
+          hasAudio,
+          replyText: data.message?.text,
+          hardwarePureMode,
+        });
+
+        if (showBubble && data.message?.text) {
+          setDegradedBubble({
+            id: data.message.id || `bubble_${Date.now()}`,
+            text: data.message.text,
+            userTranscript: data.transcript || null,
+            reason: data.ttsWarning || null,
+            createdAt: Date.now(),
+          });
+        } else if (hasAudio) {
+          setDegradedBubble(null);
+        }
+
+        applyReactionPlan(
+          {
+            expression: data.expression || 'vacilon',
+            endReaction: data.endReaction,
+            gaze: data.gaze,
+            seriousMode: data.seriousMode,
+          },
+          hasAudio
+        );
+
+        if (hasAudio) {
+          setBehaviorState('SPEAKING');
+          await audioSyncRef.current?.playWavBase64(data.audio.wavBase64);
+        }
+        await refreshState();
+      } catch (err) {
+        setLastRetryTurn({ kind: 'voice', wavBase64, mimeType });
+        setErrorBanner(sanitizeUiErrorMessage((err as Error).message));
+        setBehaviorState('ERROR');
+      } finally {
+        setSendingVoice(false);
+      }
+    },
+    [
+      activeMemberId,
+      applyReactionPlan,
+      dispatchCommandAction,
+      hardwarePureMode,
+      refreshState,
+      scope,
+      setBehaviorState,
+      setExplicitGaze,
+      setExpression,
+      touchActivity,
+      volume,
+    ]
+  );
+
+  const stopAndEmitPushToTalk = useCallback(async () => {
+    pttListeningRef.current = false;
+    setPttListening(false);
+    audioSyncRef.current?.unlockPlayback();
+    const captured = audioSyncRef.current?.stopBufferedListening();
+
+    if (!captured || captured.sampleCount === 0 || captured.durationMs < 200) {
+      setExpression('normal');
+      setExplicitGaze('center');
+      setBehaviorState(navigator.onLine ? 'IDLE' : 'OFFLINE');
+      return;
+    }
+
+    if (captured.peakRms < 0.0005) {
+      setExpression('normal');
+      setExplicitGaze('center');
+      setBehaviorState(navigator.onLine ? 'IDLE' : 'OFFLINE');
+      setErrorBanner('No se ha detectado audio en el micrófono. Comprueba que no esté silenciado.');
+      return;
+    }
+
+    await submitVoiceClip(captured.wavBase64, 'audio/wav');
+  }, [setBehaviorState, setExplicitGaze, setExpression, submitVoiceClip]);
+
+  const handleToggleTalkButton = useCallback(() => {
+    if (sendingVoice) return;
+    if (pttListeningRef.current) {
+      void stopAndEmitPushToTalk();
+      return;
+    }
+    if (liveConnected || liveConnecting || micActive) {
+      stopLiveSession();
+      return;
+    }
+    void startPushToTalk();
+  }, [
+    liveConnected,
+    liveConnecting,
+    micActive,
+    sendingVoice,
+    startPushToTalk,
+    stopAndEmitPushToTalk,
+    stopLiveSession,
+  ]);
+
   const connectLiveSession = useCallback(async () => {
     if (!navigator.onLine) {
       setBehaviorState('OFFLINE');
+      return;
+    }
+
+    if (wsUnsupportedRef.current) {
+      await startPushToTalk();
       return;
     }
 
@@ -331,6 +638,7 @@ export default function App() {
 
     touchActivity();
     shouldKeepLiveRef.current = true;
+    wsEverOpenedRef.current = false;
     setErrorBanner(null);
     setLiveConnecting(true);
 
@@ -338,8 +646,8 @@ export default function App() {
     const isMobile = /iphone|ipad|ipod|android/i.test(navigator.userAgent);
     const params = new URLSearchParams({
       deviceId: deviceIdRef.current,
-      kind: hardwarePureMode ? 'waveshare_esp32s3' : isMobile ? 'web_mobile' : 'web_desktop',
-      deviceName: hardwarePureMode ? 'Waveshare 466x466' : isMobile ? 'Móvil Web' : 'Escritorio Web',
+      kind: isMobile ? 'web_mobile' : 'web_desktop',
+      deviceName: hardwarePureMode ? 'Waveshare 466x466 Sim' : isMobile ? 'Móvil Web' : 'Escritorio Web',
       scope,
     });
     if (activeMemberId) params.set('memberId', activeMemberId);
@@ -359,6 +667,7 @@ export default function App() {
     wsRef.current = ws;
 
     ws.onopen = async () => {
+      wsEverOpenedRef.current = true;
       reconnectAttemptRef.current = 0;
       lastVoiceOrTurnMsRef.current = Date.now();
       proactiveCountInStretchRef.current = 0;
@@ -393,6 +702,7 @@ export default function App() {
           setLiveConnecting(false);
         } else if (msg.type === 'audio' && msg.data) {
           if (!suppressAudioTurnRef.current) {
+            setDegradedBubble(null);
             lastVoiceOrTurnMsRef.current = Date.now();
             hasTurnInCurrentSessionRef.current = true;
             audioSyncRef.current?.enqueuePcm24kChunk(msg.data);
@@ -436,12 +746,20 @@ export default function App() {
           );
         } else if (msg.type === 'character_action' && msg.action?.eventId) {
           touchActivity();
-          dispatchCommandAction(msg.action.eventId as CharacterEventId);
+          dispatchCommandAction(msg.action.eventId as CharacterEventId, msg.action.executionId);
         } else if (msg.type === 'library_updated') {
           setLibrarySyncSignal((n) => n + 1);
         } else if (msg.type === 'error') {
-          setErrorBanner(msg.message || 'Error en sesión en vivo.');
-          setBehaviorState('ERROR');
+          if (msg.degradeToTextBubble || msg.code === 503) {
+            wsUnsupportedRef.current = true;
+            stopLiveSession();
+            setErrorBanner(
+              'Voz en directo saturada temporalmente. Pulsa el botón bajo la boca para seguir hablando.'
+            );
+          } else {
+            setErrorBanner(sanitizeUiErrorMessage(msg.message));
+            setBehaviorState('ERROR');
+          }
         }
       } catch {
         // Ignore malformed packets
@@ -459,6 +777,13 @@ export default function App() {
       setMicActive(false);
 
       if (shouldKeepLiveRef.current && navigator.onLine) {
+        // Serverless deployments (e.g. Vercel) reject /ws/live before opening: switch cleanly to HTTP Push-to-Talk
+        if (!wsEverOpenedRef.current) {
+          wsUnsupportedRef.current = true;
+          shouldKeepLiveRef.current = false;
+          void startPushToTalk();
+          return;
+        }
         setBehaviorState('RECONNECTING');
         const delayMs = Math.min(8000, 1000 * Math.pow(2, reconnectAttemptRef.current));
         reconnectAttemptRef.current += 1;
@@ -479,6 +804,7 @@ export default function App() {
     scope,
     setBehaviorState,
     setExpression,
+    startPushToTalk,
     stopLiveSession,
     touchActivity,
   ]);
@@ -523,13 +849,27 @@ export default function App() {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'barge_in' }));
     }
-    if (liveConnected || micActive) {
+    if (liveConnected || micActive || pttListeningRef.current) {
       setBehaviorState('LISTENING');
       setExpression('escuchando');
     } else if (!liveConnecting) {
-      void connectLiveSession();
+      if (wsUnsupportedRef.current) {
+        void startPushToTalk();
+      } else {
+        void connectLiveSession();
+      }
     }
-  }, [connectLiveSession, liveConnected, liveConnecting, micActive, setBehaviorState, setExplicitGaze, setExpression, touchActivity]);
+  }, [
+    connectLiveSession,
+    liveConnected,
+    liveConnecting,
+    micActive,
+    setBehaviorState,
+    setExplicitGaze,
+    setExpression,
+    startPushToTalk,
+    touchActivity,
+  ]);
 
   const isSmokingActive = smokingPhase !== 'RESTING';
   const isCharacterEventActive = activeCharacterEventId !== null;
@@ -537,20 +877,30 @@ export default function App() {
   const touch = useTouchController({
     behaviorState,
     isPlayingAudio: isPlayingAudioRef.current,
-    isMicActive: micActive || liveConnected || liveConnecting,
+    isMicActive: pttListening || micActive || liveConnected || liveConnecting,
     isSmoking: isSmokingActive,
     isEventActive: isCharacterEventActive,
     onStartVoice: () => {
       sharedSoundEngine.stopAll();
       setSmokingTouchAbortSignal((n) => n + 1);
-      void connectLiveSession();
+      if (wsUnsupportedRef.current) {
+        void startPushToTalk();
+      } else {
+        void connectLiveSession();
+      }
     },
     onInterruptAndListen: () => {
       sharedSoundEngine.stopAll();
       setSmokingTouchAbortSignal((n) => n + 1);
       handleInterruptAndListen();
     },
-    onStopVoice: stopLiveSession,
+    onStopVoice: () => {
+      if (pttListeningRef.current) {
+        void stopAndEmitPushToTalk();
+      } else {
+        stopLiveSession();
+      }
+    },
     onEyeTap: (side) => {
       triggerTouchReaction(side === 'left' ? 'wink_left' : 'wink_right');
     },
@@ -572,7 +922,8 @@ export default function App() {
   );
 
   const handleSendText = async (text: string) => {
-    if (!text.trim() || sendingText || !isOnline) return;
+    const trimmed = text.trim();
+    if (!trimmed || sendingText || !isOnline) return;
 
     sharedSoundEngine.stopAll();
     setSmokingInterruptSignal((n) => n + 1);
@@ -593,20 +944,42 @@ export default function App() {
           memberId: activeMemberId,
           deviceId: deviceIdRef.current,
           scope,
-          text: text.trim(),
+          text: trimmed,
           withAudio: shouldSpeak,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error respondiendo');
 
+      setLastRetryTurn(null);
       if (data.pendingMemories) setPendingMemories(data.pendingMemories);
       if (data.libraryUpdated) setLibrarySyncSignal((n) => n + 1);
       if (data.characterAction?.eventId) {
-        dispatchCommandAction(data.characterAction.eventId as CharacterEventId);
+        dispatchCommandAction(
+          data.characterAction.eventId as CharacterEventId,
+          data.characterAction.executionId
+        );
       }
 
       const hasAudio = Boolean(data.audio?.wavBase64);
+      const showBubble = resolveSpeechBubbleVisibility({
+        audioDegraded: Boolean(data.audioDegraded),
+        hasAudio,
+        replyText: data.message?.text,
+        hardwarePureMode,
+      });
+
+      if (showBubble && data.message?.text) {
+        setDegradedBubble({
+          id: data.message.id || `bubble_${Date.now()}`,
+          text: data.message.text,
+          reason: data.ttsWarning || null,
+          createdAt: Date.now(),
+        });
+      } else if (hasAudio) {
+        setDegradedBubble(null);
+      }
+
       applyReactionPlan(
         {
           expression: data.expression || 'vacilon',
@@ -623,10 +996,20 @@ export default function App() {
       }
       await refreshState();
     } catch (err) {
-      setErrorBanner((err as Error).message);
+      setLastRetryTurn({ kind: 'text', text: trimmed });
+      setErrorBanner(sanitizeUiErrorMessage((err as Error).message));
       setBehaviorState('ERROR');
     } finally {
       setSendingText(false);
+    }
+  };
+
+  const handleRetryLastTurn = async () => {
+    if (!lastRetryTurn || sendingVoice || sendingText) return;
+    if (lastRetryTurn.kind === 'voice') {
+      await submitVoiceClip(lastRetryTurn.wavBase64, lastRetryTurn.mimeType);
+    } else {
+      await handleSendText(lastRetryTurn.text);
     }
   };
 
@@ -639,12 +1022,21 @@ export default function App() {
         body: JSON.stringify({ text }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Voz temporalmente saturada.');
+      }
       if (data.wavBase64) {
+        setDegradedBubble(null);
         setBehaviorState('SPEAKING');
         await audioSyncRef.current?.playWavBase64(data.wavBase64);
       }
     } catch (err) {
-      setErrorBanner((err as Error).message);
+      setDegradedBubble({
+        id: `tts_fb_${Date.now()}`,
+        text,
+        reason: sanitizeUiErrorMessage((err as Error).message),
+        createdAt: Date.now(),
+      });
     }
   };
 
@@ -667,7 +1059,7 @@ export default function App() {
             aria-label="Abrir conversación"
             title="Conversación"
           >
-            <MessageSquare className="h-4.5 w-4.5" />
+            <SocioIcon name="conversation" size={18} />
           </button>
           <button
             type="button"
@@ -676,7 +1068,7 @@ export default function App() {
             aria-label="Abrir memoria"
             title="Memoria"
           >
-            <Brain className={`h-4.5 w-4.5 ${pendingMemories.length > 0 ? 'text-[#FF7900]' : ''}`} />
+            <SocioIcon name="memory" size={18} className={pendingMemories.length > 0 ? 'text-[#FF7900]' : ''} />
           </button>
           <button
             type="button"
@@ -685,22 +1077,39 @@ export default function App() {
             aria-label="Abrir ajustes"
             title="Ajustes"
           >
-            <Settings className="h-4.5 w-4.5" />
+            <SocioIcon name="settings" size={18} />
           </button>
         </div>
       )}
 
-      {/* Optional error toast only when an actual runtime error occurs */}
-      {errorBanner && !hardwarePureMode && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 max-w-sm rounded-xl border border-white/15 bg-[#121212] px-3.5 py-2 text-xs text-neutral-200">
-          <span>{errorBanner}</span>
+      {/* Bocadillo condicional: SOLO visible cuando falla TTS/voz por saturación para continuar la charla */}
+      {!hardwarePureMode && (
+        <SpeechBubble bubble={degradedBubble} onDismiss={() => setDegradedBubble(null)} />
+      )}
+
+      {/* Aviso limpio cuando incluso el modelo de respaldo está saturado tras reintentos */}
+      {errorBanner && !hardwarePureMode && !degradedBubble && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 max-w-md rounded-xl border border-white/15 bg-[#121212]/95 px-3.5 py-2 text-xs text-neutral-200 shadow-lg backdrop-blur-md">
+          <span className="leading-snug">{errorBanner}</span>
+          {lastRetryTurn && (
+            <button
+              type="button"
+              onClick={() => void handleRetryLastTurn()}
+              className="shrink-0 rounded-lg border border-[#FF7900]/50 bg-[#FF7900]/15 px-2.5 py-1 text-[11px] font-medium text-[#FF7900] transition-colors hover:bg-[#FF7900]/25"
+            >
+              Reintentar
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setErrorBanner(null)}
-            className="text-neutral-400 hover:text-white"
+            onClick={() => {
+              setErrorBanner(null);
+              setLastRetryTurn(null);
+            }}
+            className="shrink-0 text-neutral-400 hover:text-white"
             aria-label="Cerrar aviso"
           >
-            <X className="h-3.5 w-3.5" />
+            <SocioIcon name="close" size={14} />
           </button>
         </div>
       )}
@@ -718,8 +1127,12 @@ export default function App() {
         hardwarePureMode={hardwarePureMode}
         smokingConfig={smokingConfig}
         isPlayingAudio={isPlayingAudioRef.current}
-        isMicActive={micActive || liveConnected || liveConnecting}
-        hasPendingResponse={sendingText}
+        isMicActive={pttListening || micActive || liveConnected || liveConnecting}
+        hasPendingResponse={sendingText || sendingVoice}
+        talkButtonState={
+          sendingVoice ? 'processing' : pttListening || micActive ? 'listening' : 'idle'
+        }
+        onToggleTalkButton={handleToggleTalkButton}
         smokingTestSignal={smokingTestSignal}
         smokingInterruptSignal={smokingInterruptSignal}
         smokingTouchAbortSignal={smokingTouchAbortSignal}
@@ -755,6 +1168,9 @@ export default function App() {
         onSendText={handleSendText}
         sendingText={sendingText}
         isOnline={isOnline}
+        hasMoreMessages={messagesHasMore}
+        loadingMoreMessages={loadingMoreMessages}
+        onLoadOlderMessages={loadOlderMessages}
       />
 
       <MemoryDrawer
@@ -799,6 +1215,9 @@ export default function App() {
         }}
         onInterruptSmoking={() => setSmokingInterruptSignal((n) => n + 1)}
         smokingPhase={smokingPhase}
+        supabaseStatus={supabaseStatus}
+        onRetrySync={handleRetrySync}
+        syncingRetry={syncingRetry}
       />
     </div>
   );

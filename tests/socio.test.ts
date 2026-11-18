@@ -1154,7 +1154,7 @@ test('SVG security validator rejects unsafe payloads and ObjectEngine holds 6 va
   }
 });
 
-test('AnimationLearningEngine 7-step validation, dynamic custom action ("Toca la guitarra"), and auto-retirement on 2 failures via SQLite & REST API', async () => {
+test('AnimationLearningEngine 10-step validation, dynamic custom action ("Toca la guitarra"), and auto-retirement on 2 failures via SQLite & REST API', async () => {
   const { CommandToActionEngine } = await import('../shared/commandToAction.ts');
   const { HandEngine } = await import('../src/engine/HandEngine.ts');
   const { CharacterEventsEngine } = await import('../src/engine/CharacterEventsEngine.ts');
@@ -1229,7 +1229,7 @@ test('AnimationLearningEngine 7-step validation, dynamic custom action ("Toca la
     });
     assert.equal(okAnimRes.status, 201);
     const created = await okAnimRes.json();
-    assert.equal(created.stepsCompleted.length, 7);
+    assert.equal(created.stepsCompleted.length, 10);
 
     // Verify dynamic command evaluation + CharacterEventsEngine playback
     const learner = new AnimationLearningEngine();
@@ -1475,5 +1475,989 @@ test('SocioStateMachine 5-min REST_MODE, ParticipantDetector privacy-safe cadenc
   assert.ok(elapsedMs < 1500, `Expected 1000 frames < 1500ms, got ${elapsedMs}ms`);
 });
 
+test('Supabase schema.sql defines all 18 tables with RLS and SocioDatabase hydrates + syncs write-through via Supabase', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/schema.sql'), 'utf8');
+
+  const requiredTables = [
+    'groups',
+    'members',
+    'user_profiles',
+    'devices',
+    'device_sessions',
+    'conversations',
+    'messages',
+    'memory_categories',
+    'memories',
+    'memory_permissions',
+    'consent_records',
+    'pending_memories',
+    'voice_preferences',
+    'personality_config',
+    'system_events',
+    'object_assets',
+    'animation_library',
+    'animation_diagnostics',
+  ];
+
+  for (const tbl of requiredTables) {
+    assert.ok(
+      schemaSql.includes(`CREATE TABLE IF NOT EXISTS public.${tbl}`),
+      `Missing table in supabase/schema.sql: ${tbl}`
+    );
+    assert.ok(
+      schemaSql.includes(`ALTER TABLE public.${tbl} ENABLE ROW LEVEL SECURITY`),
+      `Missing RLS in supabase/schema.sql: ${tbl}`
+    );
+  }
+
+  // In-memory mock SupabaseMinimalClient
+  const tables: Record<string, Array<Record<string, unknown>>> = {};
+  for (const t of requiredTables) tables[t] = [];
+
+  // Pre-seed cloud state simulating an existing group persisted in Supabase before container boot
+  const cloudNow = '2026-11-15T18:00:00.000Z';
+  tables.groups.push({
+    id: 'group_principal',
+    name: 'El Grupo',
+    description: 'Grupo en la nube',
+    created_at: cloudNow,
+    updated_at: cloudNow,
+  });
+  tables.members.push({
+    id: 'mem_cloud1',
+    group_id: 'group_principal',
+    display_name: 'Koldo',
+    nickname: 'Koldo',
+    role: 'admin',
+    status: 'active',
+    created_at: cloudNow,
+    updated_at: cloudNow,
+  });
+  tables.user_profiles.push({
+    member_id: 'mem_cloud1',
+    bio: 'El de los chistes malos',
+    preferences_json: '{}',
+    updated_at: cloudNow,
+  });
+  tables.memories.push({
+    id: 'm_cloud99',
+    group_id: 'group_principal',
+    owner_member_id: 'mem_cloud1',
+    attributed_member_id: 'mem_cloud1',
+    category_slug: 'inside_jokes',
+    scope: 'collective',
+    title: 'Anécdota nube',
+    content: 'Koldo perdió las llaves en Donosti.',
+    embedding_json: '[]',
+    origin: 'voice',
+    confidence: 0.95,
+    status: 'confirmed',
+    created_at: cloudNow,
+    updated_at: cloudNow,
+  });
+  tables.conversations.push({
+    id: 'conv_collective',
+    group_id: 'group_principal',
+    member_id: null,
+    scope: 'collective',
+    title: 'Conversación del grupo',
+    created_at: cloudNow,
+    updated_at: cloudNow,
+  });
+  tables.messages.push({
+    id: 'msg_cloud1',
+    conversation_id: 'conv_collective',
+    member_id: 'mem_cloud1',
+    device_id: null,
+    sender: 'socio',
+    text: 'Qué pasa, Koldo, ¿ya encontraste las llaves?',
+    expression: 'vacilon',
+    register: 'normal',
+    audio_played: 1,
+    created_at: cloudNow,
+  });
+  tables.personality_config.push({
+    id: 'personality_default',
+    group_id: 'group_principal',
+    version: '1.0',
+    humor_level: 9,
+    sarcasm_level: 10,
+    initiative_level: 7,
+    region_tone: 'Castellano peninsular norteño natural',
+    allow_digital_props: 1,
+    custom_notes: 'Notas desde Supabase',
+    updated_at: cloudNow,
+  });
+  tables.voice_preferences.push({
+    id: 'voice_default',
+    group_id: 'group_principal',
+    preferred_engine: 'tts',
+    live_model: 'gemini-3.8-live',
+    tts_model: 'gemini-3.8-flash-tts',
+    voice_name: 'Fenrir',
+    register: 'sarcastico',
+    vocal_style_instruction: 'Instrucción nube',
+    updated_at: cloudNow,
+  });
+
+  const upsertRow = (table: string, row: Record<string, unknown>, conflictCol: string, ignoreDup: boolean) => {
+    const arr = tables[table];
+    const idx = arr.findIndex((r) => r[conflictCol] === row[conflictCol]);
+    if (idx >= 0) {
+      if (!ignoreDup) {
+        arr[idx] = { ...arr[idx], ...row };
+      }
+    } else {
+      arr.push({ ...row });
+    }
+  };
+
+  const mockSupabase = {
+    from(table: string) {
+      return {
+        select() {
+          const rows = [...(tables[table] ?? [])];
+          const makePromise = (list: Array<Record<string, unknown>>) =>
+            Promise.resolve({ data: list, error: null });
+          const base = Object.assign(makePromise(rows), {
+            order(col: string, opts?: { ascending?: boolean }) {
+              const asc = opts?.ascending !== false;
+              const sorted = [...rows].sort((a, b) => {
+                const av = String(a[col] ?? '');
+                const bv = String(b[col] ?? '');
+                return asc ? av.localeCompare(bv) : bv.localeCompare(av);
+              });
+              return Object.assign(makePromise(sorted), {
+                limit(n: number) {
+                  return makePromise(sorted.slice(0, n));
+                },
+              });
+            },
+            limit(n: number) {
+              return makePromise(rows.slice(0, n));
+            },
+          });
+          return base;
+        },
+        async upsert(
+          values: Record<string, unknown> | Array<Record<string, unknown>>,
+          options?: { onConflict?: string; ignoreDuplicates?: boolean }
+        ) {
+          const items = Array.isArray(values) ? values : [values];
+          const conflictCol = options?.onConflict || 'id';
+          const ignoreDup = Boolean(options?.ignoreDuplicates);
+          for (const item of items) {
+            upsertRow(table, item, conflictCol, ignoreDup);
+          }
+          return { error: null };
+        },
+        async insert(values: Record<string, unknown> | Array<Record<string, unknown>>) {
+          const items = Array.isArray(values) ? values : [values];
+          for (const item of items) {
+            tables[table].push({ ...item });
+          }
+          return { error: null };
+        },
+        update(patch: Record<string, unknown>) {
+          return {
+            async eq(column: string, value: unknown) {
+              for (const row of tables[table]) {
+                if (row[column] === value) {
+                  Object.assign(row, patch);
+                }
+              }
+              return { error: null };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  // 1. Verify startup hydration from Supabase
+  const db = new SocioDatabase(':memory:', { supabaseClient: mockSupabase });
+  assert.equal(db.getStorageMode(), 'sqlite_local'); // not hydrated yet
+  const syncRes = await db.initCloudSync();
+  assert.equal(syncRes.mode, 'supabase');
+  assert.equal(db.getStorageMode(), 'supabase');
+
+  assert.equal(db.getMember('mem_cloud1')?.nickname, 'Koldo');
+  assert.equal(db.getPersonalityConfig().sarcasmLevel, 10);
+  assert.equal(db.getPersonalityConfig().customNotes, 'Notas desde Supabase');
+  assert.equal(db.getVoiceConfig().voiceName, 'Fenrir');
+  assert.equal(db.listAuthorizedMemories('mem_cloud1').some((m) => m.id === 'm_cloud99'), true);
+  assert.equal(db.getRecentMessages('conv_collective', 10).some((m) => m.id === 'msg_cloud1'), true);
+
+  // 2. Verify write-through mutations persist back into mockSupabase
+  const m2 = db.createMember({ displayName: 'Nerea', nickname: 'Nere', bio: 'La puntual' });
+  const savedMem = db.saveMemory({
+    ownerMemberId: m2.id,
+    categorySlug: 'stories_anecdotes',
+    scope: 'collective',
+    title: 'Cena viernes',
+    content: 'Pedimos demasiadas bravas.',
+    origin: 'text',
+  });
+  db.updateMemory(savedMem.id, m2.id, { content: 'Pedimos bravas y alioli.' });
+  db.addMessage({
+    conversationId: 'conv_collective',
+    memberId: m2.id,
+    sender: 'user',
+    text: 'Buenas socio',
+  });
+  db.registerDevice({ id: 'dev_web_sync', name: 'Web Sync', kind: 'web_desktop' });
+  db.claimAudioOutputDevice('dev_web_sync');
+  db.upsertObjectAsset({
+    slug: 'taza_sync',
+    name: 'Taza Sync',
+    svgMarkup: '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" fill="#FFFFFF"/></svg>',
+  });
+  await db.flush();
+
+  assert.ok(tables.members.some((r) => r.id === m2.id && r.nickname === 'Nere'));
+  assert.ok(tables.user_profiles.some((r) => r.member_id === m2.id && r.bio === 'La puntual'));
+  assert.ok(tables.memories.some((r) => r.id === savedMem.id && r.content === 'Pedimos bravas y alioli.'));
+  assert.ok(tables.messages.some((r) => r.text === 'Buenas socio'));
+  assert.ok(tables.devices.some((r) => r.id === 'dev_web_sync' && r.is_active_audio_output === 1));
+  assert.ok(tables.object_assets.some((r) => r.slug === 'taza_sync'));
+  assert.ok(tables.consent_records.length >= 1);
+  assert.ok(tables.system_events.length >= 1);
+
+  // 3. Verify /api/health reports storageMode: 'supabase'
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter(db));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  try {
+    const health = await (await fetch(`http://127.0.0.1:${addr.port}/api/health`)).json();
+    assert.equal(health.storageMode, 'supabase');
+    assert.equal(health.supabase.ready, true);
+  } finally {
+    server.close();
+  }
+});
+
+test('ActionExecutor executionId deduplication prevents duplicate action firing across simultaneous paths', async () => {
+  const { CommandToActionEngine } = await import('../shared/commandToAction.ts');
+  const engine = new CommandToActionEngine();
+
+  const first = engine.resolveActionById('smoke_cigar', true, 'turn_exec_001');
+  assert.ok(first);
+  assert.equal(first.deduplicated, false);
+  assert.equal(first.executionId, 'turn_exec_001');
+
+  const second = engine.resolveActionById('smoke_cigar', true, 'turn_exec_001');
+  assert.ok(second);
+  assert.equal(second.deduplicated, true);
+
+  const distinct = engine.resolveActionById('smoke_cigar', true, 'turn_exec_002');
+  assert.ok(distinct);
+  assert.equal(distinct.deduplicated, false);
+
+  assert.equal(engine.executor.hasExecuted('turn_exec_001'), true);
+});
+
+test('Strict XML SVG tokenizer blocks obfuscated bypasses and AnimationLearningEngine rejects static/uninterruptible animations', async () => {
+  const { validateSafeSvg } = await import('../src/engine/ObjectEngine.ts');
+  const { AnimationLearningEngine } = await import('../src/engine/AssetLibraryManager.ts');
+
+  const bypassVectors = [
+    '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="10" style="background:url(javascript:alert(1))"/></svg>',
+    '<svg viewBox=0 0 100 100><circle cx=50 cy=50 r=10 fill=#FFF/></svg>',
+    '<svg viewBox="0 0 100 100"><!-- comment --><circle cx="50" cy="50" r="10"/></svg>',
+    '<svg viewBox="0 0 100 100"><![CDATA[oops]]><circle cx="50" cy="50" r="10"/></svg>',
+    '<svg viewBox="0 0 100 100"><g><circle cx="50" cy="50" r="10"/></svg>',
+    '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="10" fill="data:text/html,evil"/></svg>',
+    '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="10" transform="matrix(1 0 0 1 0 0)"/></svg>',
+  ];
+  for (const vec of bypassVectors) {
+    assert.equal(validateSafeSvg(vec).valid, false, `Should reject SVG bypass: ${vec}`);
+  }
+
+  const learner = new AnimationLearningEngine();
+  const baseSpec = {
+    id: 'anim_test_static',
+    slug: 'static_test',
+    name: 'Static',
+    objectSlug: null,
+    handGrip: 'wave' as const,
+    entryEdge: 'right' as const,
+    durationMs: 2000,
+    interruptible: true,
+    keyframes: [
+      { at: 0, x: 200, y: 200, rotationDeg: 0, scale: 1, opacity: 1 },
+      { at: 1, x: 200, y: 200, rotationDeg: 0, scale: 1, opacity: 1 },
+    ],
+    soundCues: [],
+    triggerIntents: ['prueba estatica'],
+    responses: ['Vale'],
+    version: 1,
+    origin: 'ai_generated' as const,
+    validated: true,
+    status: 'active' as const,
+    usageCount: 0,
+    failureCount: 0,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  assert.equal(learner.validateAndSimulate(baseSpec).passed, false);
+  assert.equal(
+    learner.validateAndSimulate({
+      ...baseSpec,
+      interruptible: false,
+      keyframes: [
+        { at: 0, x: 100, y: 200, rotationDeg: 0, scale: 0.8, opacity: 0 },
+        { at: 1, x: 260, y: 200, rotationDeg: 10, scale: 1.0, opacity: 1 },
+      ],
+    }).passed,
+    false
+  );
+});
+
+test('Durable sync_queue handles transient failures with retry recovery and protects unsynced local rows on startup reconciliation', async () => {
+  const remoteTables: Record<string, Array<Record<string, unknown>>> = {
+    groups: [{ id: 'group_principal', name: 'El Grupo', description: 'G', created_at: '2026-11-15T10:00:00.000Z', updated_at: '2026-11-15T10:00:00.000Z' }],
+    members: [{ id: 'mem_local_1', group_id: 'group_principal', display_name: 'NombreViejoNube', nickname: 'Viejo', role: 'member', status: 'active', created_at: '2026-11-15T10:00:00.000Z', updated_at: '2026-11-15T10:00:00.000Z' }],
+    user_profiles: [],
+    devices: [],
+    device_sessions: [],
+    conversations: [],
+    messages: [],
+    memory_categories: [],
+    memories: [],
+    memory_permissions: [],
+    consent_records: [],
+    pending_memories: [],
+    voice_preferences: [],
+    personality_config: [],
+    system_events: [],
+    object_assets: [],
+    animation_library: [],
+    animation_diagnostics: [],
+  };
+
+  let failWrites = true;
+  const flakySupabase = {
+    from(table: string) {
+      return {
+        select() {
+          const rows = [...(remoteTables[table] ?? [])];
+          const p = Promise.resolve({ data: rows, error: null });
+          return Object.assign(p, {
+            order() {
+              return Object.assign(p, { limit: () => p });
+            },
+            limit: () => p,
+          });
+        },
+        async upsert(values: Record<string, unknown> | Array<Record<string, unknown>>, options?: { onConflict?: string }) {
+          if (failWrites) {
+            return { error: { message: 'Supabase temporary 503' } };
+          }
+          const items = Array.isArray(values) ? values : [values];
+          const col = options?.onConflict || 'id';
+          for (const item of items) {
+            const arr = remoteTables[table];
+            const idx = arr.findIndex((r) => r[col] === item[col]);
+            if (idx >= 0) arr[idx] = { ...arr[idx], ...item };
+            else arr.push({ ...item });
+          }
+          return { error: null };
+        },
+        async insert(values: Record<string, unknown> | Array<Record<string, unknown>>) {
+          if (failWrites) return { error: { message: 'Supabase temporary 503' } };
+          const items = Array.isArray(values) ? values : [values];
+          remoteTables[table].push(...items);
+          return { error: null };
+        },
+        update(patch: Record<string, unknown>) {
+          return {
+            async eq(column: string, value: unknown) {
+              if (failWrites) return { error: { message: 'Supabase temporary 503' } };
+              for (const r of remoteTables[table]) {
+                if (r[column] === value) Object.assign(r, patch);
+              }
+              return { error: null };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const db = new SocioDatabase(':memory:', { supabaseClient: flakySupabase });
+  const localMem = db.createMember({ displayName: 'LocalNuevo', nickname: 'LocalN', bio: 'Pendiente' });
+  await db.flush();
+
+  const statusAfterFail = db.getSupabaseStatus();
+  assert.ok(statusAfterFail.pendingCount > 0, 'Failed write must stay queued in sync_queue');
+
+  // Force 5 failed attempts so queue items move to 'failed'
+  for (let i = 0; i < 5; i++) {
+    await db.processSyncQueue({ forceDue: true, maxAttempts: 5 });
+  }
+  assert.ok(db.getSupabaseStatus().failedCount > 0);
+
+  // Even if remote has an older/conflicting snapshot during initCloudSync while still failing, local row is protected
+  await db.initCloudSync();
+  assert.equal(db.getMember(localMem.id)?.nickname, 'LocalN');
+
+  // Recover connectivity and invoke retryFailedSyncs()
+  failWrites = false;
+  const recovered = await db.retryFailedSyncs();
+  assert.equal(recovered.failedCount, 0);
+  assert.equal(recovered.pendingCount, 0);
+  assert.ok(remoteTables.members.some((m) => m.id === localMem.id && m.nickname === 'LocalN'));
+});
+
+test('Cursor-based pagination (/api/messages), fail-closed Waveshare auth, and HMAC session RBAC', async () => {
+  const db = new SocioDatabase(':memory:');
+  const admin = db.createMember({ displayName: 'AdminUno', nickname: 'Admin', role: 'admin' });
+  const memberA = db.createMember({ displayName: 'Ana', nickname: 'Anita', role: 'member' });
+  const memberB = db.createMember({ displayName: 'Beto', nickname: 'Beto', role: 'member' });
+
+  const conv = db.getOrCreateConversation(null, 'collective');
+  for (let i = 1; i <= 5; i++) {
+    db.addMessage({ conversationId: conv, sender: 'user', text: `Mensaje ${i}` });
+  }
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter(db));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const prevSecret = process.env.SOCIO_DEVICE_SHARED_SECRET;
+  try {
+    // 1. Cursor pagination (2 items per page across 5 messages)
+    const page1 = await (await fetch(`${baseUrl}/api/messages?limit=2`)).json();
+    assert.equal(page1.messages.length, 2);
+    assert.equal(page1.hasMore, true);
+    assert.deepEqual(
+      page1.messages.map((m: { text: string }) => m.text),
+      ['Mensaje 4', 'Mensaje 5']
+    );
+
+    const page2 = await (
+      await fetch(`${baseUrl}/api/messages?limit=2&before=${encodeURIComponent(page1.nextCursor)}`)
+    ).json();
+    assert.equal(page2.messages.length, 2);
+    assert.equal(page2.hasMore, true);
+    assert.deepEqual(
+      page2.messages.map((m: { text: string }) => m.text),
+      ['Mensaje 2', 'Mensaje 3']
+    );
+
+    const page3 = await (
+      await fetch(`${baseUrl}/api/messages?limit=2&before=${encodeURIComponent(page2.nextCursor)}`)
+    ).json();
+    assert.equal(page3.messages.length, 1);
+    assert.equal(page3.hasMore, false);
+    assert.equal(page3.messages[0].text, 'Mensaje 1');
+
+    // 2. Fail-closed Waveshare device auth (rejects default placeholder & wrong header, accepts valid header)
+    process.env.SOCIO_DEVICE_SHARED_SECRET = 'CHANGE_ME_FOR_PRODUCTION';
+    const failPlaceholder = await fetch(`${baseUrl}/api/devices/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-socio-device-secret': 'CHANGE_ME_FOR_PRODUCTION',
+      },
+      body: JSON.stringify({ id: 'esp_1', name: 'Waveshare', kind: 'waveshare_esp32s3' }),
+    });
+    assert.equal(failPlaceholder.status, 401);
+
+    process.env.SOCIO_DEVICE_SHARED_SECRET = 'super_real_waveshare_secret_987';
+    const failWrong = await fetch(`${baseUrl}/api/devices/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-socio-device-secret': 'wrong',
+      },
+      body: JSON.stringify({ id: 'esp_1', name: 'Waveshare', kind: 'waveshare_esp32s3' }),
+    });
+    assert.equal(failWrong.status, 401);
+
+    const okWaveshare = await fetch(`${baseUrl}/api/devices/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-socio-device-secret': 'super_real_waveshare_secret_987',
+      },
+      body: JSON.stringify({ id: 'esp_1', name: 'Waveshare', kind: 'waveshare_esp32s3' }),
+    });
+    assert.equal(okWaveshare.status, 200);
+
+    // 3. HMAC session token + RBAC enforcement
+    const sessRes = await fetch(`${baseUrl}/api/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: memberA.id, deviceId: 'dev_test' }),
+    });
+    assert.equal(sessRes.status, 200);
+    const { session } = await sessRes.json();
+    assert.ok(session.token);
+
+    // Bad Bearer token rejected with 401
+    const badAuthRes = await fetch(`${baseUrl}/api/state`, {
+      headers: { Authorization: 'Bearer forged.token.sig' },
+    });
+    assert.equal(badAuthRes.status, 401);
+
+    // Member A cannot read Member B private scope or delete Member B (403)
+    const crossPriv = await fetch(
+      `${baseUrl}/api/state?scope=private&memberId=${encodeURIComponent(memberB.id)}`,
+      { headers: { Authorization: `Bearer ${session.token}` } }
+    );
+    assert.equal(crossPriv.status, 403);
+
+    const crossDelete = await fetch(`${baseUrl}/api/members/${memberB.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${session.token}` },
+    });
+    assert.equal(crossDelete.status, 403);
+
+    // Admin session CAN delete Member B (200)
+    const adminSessRes = await fetch(`${baseUrl}/api/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: admin.id, deviceId: 'dev_admin' }),
+    });
+    const { session: adminSess } = await adminSessRes.json();
+    const adminDel = await fetch(`${baseUrl}/api/members/${memberB.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminSess.token}` },
+    });
+    assert.equal(adminDel.status, 200);
+  } finally {
+    if (prevSecret === undefined) delete process.env.SOCIO_DEVICE_SHARED_SECRET;
+    else process.env.SOCIO_DEVICE_SHARED_SECRET = prevSecret;
+    server.close();
+  }
+});
+
+test('Repository integrity: zero lucide-react imports in src/, complete SOCIO_ICON_CATALOG, and zero pipas references', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { SOCIO_ICON_CATALOG } = await import('../src/components/icons/SocioIcons.tsx');
+
+  assert.ok(SOCIO_ICON_CATALOG.length >= 25);
+  const iconIds = new Set(SOCIO_ICON_CATALOG.map((i) => i.id));
+  assert.equal(iconIds.size, SOCIO_ICON_CATALOG.length);
+
+  const walkFiles = (dir: string, out: string[] = []): string[] => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (['node_modules', 'dist', '.git', 'build'].includes(entry.name)) continue;
+        if (full.includes(`${path.sep}public${path.sep}assets${path.sep}aistudio`)) continue;
+        walkFiles(full, out);
+      } else if (/\.(ts|tsx|js|mjs|c|h|md|sql|svg)$/i.test(entry.name)) {
+        out.push(full);
+      }
+    }
+    return out;
+  };
+
+  const root = process.cwd();
+  const srcFiles = walkFiles(path.join(root, 'src'));
+  for (const f of srcFiles) {
+    const content = fs.readFileSync(f, 'utf8');
+    assert.equal(
+      content.includes('lucide-react'),
+      false,
+      `Found prohibited lucide-react reference in ${path.relative(root, f)}`
+    );
+  }
+
+  const allRepoFiles = walkFiles(root);
+  for (const f of allRepoFiles) {
+    const rel = path.relative(root, f);
+    if (rel === 'tests/socio.test.ts') continue;
+    const content = fs.readFileSync(f, 'utf8').toLowerCase();
+    assert.equal(/\bpips?a?s\b/.test(content) && content.includes('pipas'), false, `Found prohibited "pipas" in ${rel}`);
+  }
+});
+
+test('encodeFloat32ToWavBase64 emits valid 16kHz mono RIFF/WAVE and resolveDefaultDbPath handles VERCEL=/tmp', async () => {
+  const { encodeFloat32ToWavBase64 } = await import('../src/audio/liveAudioEngine.ts');
+  const { resolveDefaultDbPath } = await import('../backend/src/memory/database.ts');
+
+  const samples = new Float32Array(160);
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = Math.sin((2 * Math.PI * 440 * i) / 16000) * 0.4;
+  }
+  const wavB64 = encodeFloat32ToWavBase64(samples, 16000);
+  const raw = Buffer.from(wavB64, 'base64');
+
+  assert.equal(raw.length, 44 + samples.length * 2);
+  assert.equal(raw.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(raw.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(raw.subarray(12, 16).toString('ascii'), 'fmt ');
+  assert.equal(raw.readUInt16LE(20), 1); // PCM
+  assert.equal(raw.readUInt16LE(22), 1); // mono
+  assert.equal(raw.readUInt32LE(24), 16000); // 16kHz
+  assert.equal(raw.subarray(36, 40).toString('ascii'), 'data');
+  assert.equal(raw.readUInt32LE(40), samples.length * 2);
+
+  assert.equal(resolveDefaultDbPath({}), './data/socio.db');
+  assert.equal(resolveDefaultDbPath({ VERCEL: '1' }), '/tmp/socio.db');
+  assert.equal(resolveDefaultDbPath({ VERCEL: '1', SOCIO_DB_PATH: '/custom/socio.db' }), '/custom/socio.db');
+});
+
+test('POST /api/voice-turn and Vercel api/index.ts serverless app handle voice clips, silence, and config routing cleanly', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { createVercelApp } = await import('../api/index.ts');
+
+  // 1. Validate vercel.json routing & function config
+  const vercelCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8'));
+  assert.equal(vercelCfg.outputDirectory, 'dist');
+  assert.ok(vercelCfg.rewrites.some((r: { source: string; destination: string }) => r.source === '/api/(.*)' && r.destination === '/api/index.ts'));
+  assert.ok(vercelCfg.functions['api/index.ts'].maxDuration >= 30);
+
+  // 2. Mount Vercel Express app with in-memory DB and deterministic voice/TTS handlers
+  const db = new SocioDatabase(':memory:');
+  const app = createVercelApp(db, {
+    generateVoiceTurn: async ({ db: targetDb, memberId, deviceId, scope, audioBase64 }) => {
+      if (audioBase64 === 'SILENCE') {
+        return { silent: true as const, transcript: '', latencyMs: 12 };
+      }
+      const convId = targetDb.getOrCreateConversation(memberId, scope);
+      targetDb.addMessage({
+        conversationId: convId,
+        memberId,
+        deviceId,
+        sender: 'user',
+        text: 'Qué pasa socio, échate un cigarro',
+      });
+      const socioMsg = targetDb.addMessage({
+        conversationId: convId,
+        memberId,
+        deviceId,
+        sender: 'socio',
+        text: 'Venga va, me enciendo uno rápido.',
+        expression: 'vacilon',
+        register: 'vacilon',
+        audioPlayed: true,
+      });
+      return {
+        silent: false as const,
+        transcript: 'Qué pasa socio, échate un cigarro',
+        message: socioMsg,
+        expression: 'vacilon' as const,
+        endReaction: 'riendo' as const,
+        gaze: 'left' as const,
+        prop: 'none' as const,
+        seriousMode: false,
+        register: 'vacilon' as const,
+        characterAction: {
+          eventId: 'smoke_cigar',
+          objectSlug: null,
+          behaviorState: 'SMOKING' as const,
+          executionId: 'voice_test_1',
+          source: 'gemini_tool' as const,
+        },
+        libraryUpdated: false,
+        memoriesUsed: [],
+        modelUsed: 'gemini-4-hydrogen',
+        fallbackUsed: false,
+        latencyMs: 45,
+      };
+    },
+    synthesizeSpeech: async () => ({
+      wavBase64: Buffer.from('RIFFfakewav').toString('base64'),
+      mimeType: 'audio/wav',
+      latencyMs: 18,
+      modelUsed: 'gemini-3.8-flash-lite-tts',
+      fallbackUsed: false,
+    }),
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+
+    const missingAudio = await fetch(`${baseUrl}/api/voice-turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mimeType: 'audio/wav' }),
+    });
+    assert.equal(missingAudio.status, 400);
+
+    const badMime = await fetch(`${baseUrl}/api/voice-turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: 'AAAA', mimeType: 'video/mp4' }),
+    });
+    assert.equal(badMime.status, 400);
+
+    const silentRes = await fetch(`${baseUrl}/api/voice-turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: 'SILENCE', mimeType: 'audio/wav' }),
+    });
+    assert.equal(silentRes.status, 200);
+    const silentBody = await silentRes.json();
+    assert.equal(silentBody.silent, true);
+
+    const spokenRes = await fetch(`${baseUrl}/api/voice-turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'web_vercel_1',
+        scope: 'collective',
+        audioBase64: 'UklGRg==',
+        mimeType: 'audio/wav;codecs=pcm',
+        withAudio: true,
+      }),
+    });
+    assert.equal(spokenRes.status, 200);
+    const spokenBody = await spokenRes.json();
+    assert.equal(spokenBody.silent, false);
+    assert.equal(spokenBody.transcript, 'Qué pasa socio, échate un cigarro');
+    assert.equal(spokenBody.expression, 'vacilon');
+    assert.equal(spokenBody.characterAction.eventId, 'smoke_cigar');
+    assert.ok(spokenBody.audio?.wavBase64);
+  } finally {
+    server.close();
+  }
+});
+
+test('Gemini 503 resilience: parses raw JSON errors, retries quickly, falls back to lighter models, and activates SpeechBubble ONLY on audio degradation', async () => {
+  const {
+    executeWithModelFallback,
+    parseGeminiErrorInfo,
+    SocioGeminiUnavailableError,
+  } = await import('../backend/src/gemini/resilience.ts');
+  const {
+    generateSocioTextTurn,
+    synthesizeSocioSpeech,
+    transcribeUserVoice,
+  } = await import('../backend/src/gemini/client.ts');
+  const { resolveSpeechBubbleVisibility } = await import('../src/components/avatar/SpeechBubble.tsx');
+  const { createVercelApp } = await import('../api/index.ts');
+
+  const raw503 =
+    '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}';
+  const parsed = parseGeminiErrorInfo(new Error(raw503));
+  assert.equal(parsed.code, 503);
+  assert.equal(parsed.status, 'UNAVAILABLE');
+  assert.equal(parsed.isTransient, true);
+  assert.equal(parsed.friendlyMessage.includes('{'), false);
+
+  const noSleep = async () => {};
+
+  // 1. executeWithModelFallback falls back cleanly from gemini-4-hydrogen to gemini-3.1-flash-lite on persistent 503
+  const seenCalls: string[] = [];
+  const fbRes = await executeWithModelFallback({
+    models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+    maxAttemptsPerModel: 2,
+    sleepFn: noSleep,
+    fn: async (model) => {
+      seenCalls.push(model);
+      if (model === 'gemini-4-hydrogen') {
+        throw new Error(raw503);
+      }
+      return 'ok-lite';
+    },
+  });
+  assert.equal(fbRes.value, 'ok-lite');
+  assert.equal(fbRes.modelUsed, 'gemini-3.1-flash-lite');
+  assert.equal(fbRes.fallbackUsed, true);
+  assert.deepEqual(seenCalls, ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+
+  // 2. When ALL models fail with 503, throws SocioGeminiUnavailableError (httpStatus 503, retryable)
+  await assert.rejects(
+    () =>
+      executeWithModelFallback({
+        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+        maxAttemptsPerModel: 1,
+        sleepFn: noSleep,
+        fn: async () => {
+          throw new Error(raw503);
+        },
+      }),
+    (err: unknown) => err instanceof SocioGeminiUnavailableError && err.httpStatus === 503 && err.retryable
+  );
+
+  // 3. transcribeUserVoice uses gemini-3.5-transcribe first and falls back to gemini-3.1-flash-lite on 503
+  const transcribeModels: string[] = [];
+  const mockTranscribeAi = {
+    models: {
+      generateContent: async ({ model }: { model: string }) => {
+        transcribeModels.push(model);
+        if (model === 'gemini-3.5-transcribe') throw new Error(raw503);
+        return { text: 'Qué tal socio' };
+      },
+    },
+  };
+  const transcript = await transcribeUserVoice({
+    audioBase64: 'UklGRg==',
+    mimeType: 'audio/wav',
+    aiClient: mockTranscribeAi as never,
+    sleepFn: noSleep,
+  });
+  assert.equal(transcript, 'Qué tal socio');
+  assert.deepEqual(transcribeModels, ['gemini-3.5-transcribe', 'gemini-3.1-flash-lite']);
+
+  // 4. generateSocioTextTurn recovers via gemini-3.1-flash-lite when gemini-4-hydrogen returns 503
+  const db = new SocioDatabase(':memory:');
+  const mockChatAi = {
+    models: {
+      generateContent: async ({ model }: { model: string }) => {
+        if (model === 'gemini-4-hydrogen') throw new Error(raw503);
+        return {
+          text: 'Aquí andamos, aguantando el chaparrón.',
+          functionCalls: undefined,
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Aquí andamos, aguantando el chaparrón.' }] } }],
+        };
+      },
+    },
+  };
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY; // ensure generateEmbedding degrades gracefully without live API key
+  try {
+    const turn = await generateSocioTextTurn({
+      db,
+      memberId: null,
+      deviceId: 'test_dev',
+      scope: 'collective',
+      userText: '¿Cómo estás?',
+      aiClient: mockChatAi as never,
+      sleepFn: noSleep,
+    });
+    assert.equal(turn.message.text, 'Aquí andamos, aguantando el chaparrón.');
+    assert.equal(turn.modelUsed, 'gemini-3.1-flash-lite');
+    assert.equal(turn.fallbackUsed, true);
+  } finally {
+    if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+  }
+
+  // 5. synthesizeSocioSpeech cross-falls back to alternate TTS model on 503
+  const ttsModelsSeen: string[] = [];
+  const mockTtsAi = {
+    models: {
+      generateContent: async ({ model }: { model: string }) => {
+        ttsModelsSeen.push(model);
+        if (model === 'gemini-3.8-flash-lite-tts') throw new Error(raw503);
+        return {
+          candidates: [{ content: { parts: [{ inlineData: { data: 'QVVEQUNJT1VT' } }] } }],
+        };
+      },
+    },
+  };
+  const speech = await synthesizeSocioSpeech({
+    text: 'Prueba de respaldo',
+    model: 'gemini-3.8-flash-lite-tts',
+    voiceName: 'Charon',
+    aiBetaClient: mockTtsAi as never,
+    aiAlphaClient: mockTtsAi as never,
+    sleepFn: noSleep,
+  });
+  assert.equal(speech.wavBase64, 'QVVEQUNJT1VT');
+  assert.equal(speech.modelUsed, 'gemini-3.8-flash-tts');
+  assert.equal(speech.fallbackUsed, true);
+  assert.deepEqual(ttsModelsSeen, [
+    'gemini-3.8-flash-lite-tts',
+    'gemini-3.8-flash-lite-tts',
+    'gemini-3.8-flash-tts',
+  ]);
+
+  // 6. Strict speech-bubble ("bocadillo") visibility contract: ONLY when audioDegraded === true and !hasAudio
+  assert.equal(
+    resolveSpeechBubbleVisibility({ audioDegraded: true, hasAudio: false, replyText: 'Seguimos por aquí' }),
+    true
+  );
+  assert.equal(
+    resolveSpeechBubbleVisibility({ audioDegraded: false, hasAudio: true, replyText: 'Audio normal' }),
+    false
+  );
+  assert.equal(
+    resolveSpeechBubbleVisibility({ audioDegraded: false, hasAudio: false, replyText: 'Silenciado a mano' }),
+    false
+  );
+
+  // 7. REST API routes deliver text reply + audioDegraded:true when TTS throws 503, and HTTP 503 when LLM is totally down
+  const apiDb = new SocioDatabase(':memory:');
+  const app = createVercelApp(apiDb, {
+    generateTextTurn: async ({ db: targetDb, memberId, deviceId, scope, userText }) => {
+      if (userText === 'FAIL_ALL') {
+        throw new SocioGeminiUnavailableError({
+          attemptedModels: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+        });
+      }
+      const convId = targetDb.getOrCreateConversation(memberId, scope);
+      const msg = targetDb.addMessage({
+        conversationId: convId,
+        memberId,
+        deviceId,
+        sender: 'socio',
+        text: 'Te contesto por aquí aunque la voz esté saturada.',
+      });
+      return {
+        message: msg,
+        expression: 'vacilon' as const,
+        endReaction: undefined,
+        gaze: 'center' as const,
+        prop: 'none' as const,
+        seriousMode: false,
+        register: 'normal' as const,
+        characterAction: null,
+        libraryUpdated: false,
+        memoriesUsed: [],
+        modelUsed: 'gemini-3.1-flash-lite',
+        fallbackUsed: true,
+        latencyMs: 25,
+      };
+    },
+    synthesizeSpeech: async () => {
+      throw new Error(raw503);
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const degradedChat = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Hola socio', withAudio: true }),
+    });
+    assert.equal(degradedChat.status, 200);
+    const degradedBody = await degradedChat.json();
+    assert.equal(degradedBody.message.text, 'Te contesto por aquí aunque la voz esté saturada.');
+    assert.equal(degradedBody.audio, null);
+    assert.equal(degradedBody.audioDegraded, true);
+    assert.equal(degradedBody.degradedReason, 'tts_unavailable');
+    assert.equal(degradedBody.ttsWarning.includes('{'), false);
+
+    const totalOutage = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'FAIL_ALL', withAudio: true }),
+    });
+    assert.equal(totalOutage.status, 503);
+    const outageBody = await totalOutage.json();
+    assert.equal(outageBody.retryable, true);
+    assert.equal(outageBody.error.includes('{'), false);
+  } finally {
+    server.close();
+  }
+});
 
 

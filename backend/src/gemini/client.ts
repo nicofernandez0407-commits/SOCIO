@@ -22,6 +22,15 @@ import {
   MASTER_VOCAL_INSTRUCTION,
   REGISTER_STYLE_HINTS,
 } from '../personality/masterPrompt.ts';
+import { executeWithModelFallback } from './resilience.ts';
+
+export const PRIMARY_CHAT_MODEL = 'gemini-4-hydrogen';
+export const FALLBACK_CHAT_MODEL = 'gemini-3.1-flash-lite';
+export const TRANSCRIBE_MODEL_CHAIN = [
+  'gemini-3.5-transcribe',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+] as const;
 
 const serverLearner = new AnimationLearningEngine();
 
@@ -29,6 +38,8 @@ export interface DispatchedCharacterAction {
   eventId: CharacterEventId;
   objectSlug: string | null;
   behaviorState: SocioBehaviorState;
+  executionId: string;
+  source?: 'gemini_tool' | 'fallback_parser' | 'manual';
 }
 
 export function syncCommandEngineFromDb(db: SocioDatabase): void {
@@ -162,7 +173,7 @@ export const SOCIO_TOOLS: FunctionDeclaration[] = [
         },
         prop: {
           type: Type.STRING,
-          description: 'Complemento contextual opcional: none | cigar | pipas | sunglasses | crown',
+          description: 'Complemento contextual opcional: none | cigar | sunglasses | beer_bottle | coffee_cup | confetti | crown',
         },
         register: {
           type: Type.STRING,
@@ -261,7 +272,8 @@ export async function runToolCall(
     seriousMode?: boolean;
     characterAction?: DispatchedCharacterAction;
     libraryUpdated?: boolean;
-  }
+  },
+  turnExecutionId?: string
 ): Promise<Record<string, unknown>> {
   if (name === 'set_face_state') {
     if (args.expression) uiStateOut.expression = String(args.expression) as SocioExpression;
@@ -279,21 +291,32 @@ export async function runToolCall(
   if (name === 'trigger_character_action') {
     syncCommandEngineFromDb(db);
     const requestedId = String(args.eventId || '').trim() as CharacterEventId;
-    const resolved = sharedCommandEngine.resolveActionById(requestedId, true);
+    const execId = turnExecutionId || `tool_${requestedId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const resolved = sharedCommandEngine.resolveActionById(requestedId, true, execId);
     if (!resolved) {
       return {
         ok: false,
         reason: `Acción desconocida o retirada: ${requestedId}.`,
       };
     }
+    if (resolved.deduplicated) {
+      return {
+        ok: true,
+        deduplicated: true,
+        executed: resolved.action.id,
+      };
+    }
     uiStateOut.characterAction = {
       eventId: resolved.action.id,
       objectSlug: resolved.action.objectSlug,
       behaviorState: resolved.action.behaviorState,
+      executionId: resolved.executionId,
+      source: 'gemini_tool',
     };
     return {
       ok: true,
       executed: resolved.action.id,
+      executionId: resolved.executionId,
       suggestedLine: resolved.response,
     };
   }
@@ -406,10 +429,14 @@ export async function runToolCall(
     uiStateOut.libraryUpdated = true;
 
     if (args.executeImmediately !== false) {
+      const customExecId = turnExecutionId || `custom_${persisted.slug}_${Date.now()}`;
+      sharedCommandEngine.executor.tryClaimExecution(customExecId);
       uiStateOut.characterAction = {
         eventId: persisted.slug,
         objectSlug: persisted.objectSlug,
         behaviorState: 'IDLE_ANIMATION',
+        executionId: customExecId,
+        source: 'gemini_tool',
       };
     }
 
@@ -491,8 +518,12 @@ export async function generateSocioTextTurn(params: {
   scope: MemoryScope;
   userText: string;
   register?: VoiceRegister;
+  origin?: 'voice' | 'text';
+  aiClient?: Pick<GoogleGenAI, 'models'>;
+  sleepFn?: (ms: number) => Promise<void>;
 }) {
-  const ai = getGeminiClient();
+  const turnOrigin = params.origin || 'text';
+  const ai = params.aiClient ?? getGeminiClient();
   const personality = params.db.getPersonalityConfig();
   const voiceConfig = params.db.getVoiceConfig();
   const activeMember = params.db.getMember(params.memberId);
@@ -545,15 +576,31 @@ export async function generateSocioTextTurn(params: {
   } = {};
   const startMs = Date.now();
 
-  let response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents,
-    config: {
-      systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      tools: [{ functionDeclarations: SOCIO_TOOLS }],
-    },
+  const chatModelChain = [PRIMARY_CHAT_MODEL, FALLBACK_CHAT_MODEL];
+  const buildChatConfig = (model: string) => ({
+    systemInstruction,
+    ...(model === PRIMARY_CHAT_MODEL
+      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+      : {}),
+    tools: [{ functionDeclarations: SOCIO_TOOLS }],
   });
+
+  const firstExec = await executeWithModelFallback({
+    models: chatModelChain,
+    maxAttemptsPerModel: 2,
+    baseDelayMs: 360,
+    maxTotalTimeMs: 14_000,
+    sleepFn: params.sleepFn,
+    fn: (model) =>
+      ai.models.generateContent({
+        model,
+        contents,
+        config: buildChatConfig(model),
+      }),
+  });
+  let response = firstExec.value;
+  let modelUsed = firstExec.modelUsed;
+  let fallbackUsed = firstExec.fallbackUsed;
 
   // Execute tool calls if present
   const toolCalls = response.functionCalls;
@@ -565,7 +612,7 @@ export async function generateSocioTextTurn(params: {
       const result = await runToolCall(
         params.db,
         params.memberId,
-        'text',
+        turnOrigin,
         call.name || '',
         (call.args as Record<string, unknown>) || {},
         uiStateOut
@@ -579,30 +626,47 @@ export async function generateSocioTextTurn(params: {
       });
     }
 
-    response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: [
-        ...contents,
-        modelContent as { role: 'model'; parts: Array<Record<string, unknown>> },
-        { role: 'user', parts: toolResponseParts },
-      ],
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        tools: [{ functionDeclarations: SOCIO_TOOLS }],
-      },
+    const followUpChain =
+      modelUsed === PRIMARY_CHAT_MODEL
+        ? [PRIMARY_CHAT_MODEL, FALLBACK_CHAT_MODEL]
+        : [FALLBACK_CHAT_MODEL, PRIMARY_CHAT_MODEL];
+
+    const followUpExec = await executeWithModelFallback({
+      models: followUpChain,
+      maxAttemptsPerModel: 2,
+      baseDelayMs: 360,
+      maxTotalTimeMs: 12_000,
+      sleepFn: params.sleepFn,
+      fn: (model) =>
+        ai.models.generateContent({
+          model,
+          contents: [
+            ...contents,
+            modelContent as { role: 'model'; parts: Array<Record<string, unknown>> },
+            { role: 'user', parts: toolResponseParts },
+          ],
+          config: buildChatConfig(model),
+        }),
     });
+    response = followUpExec.value;
+    modelUsed = followUpExec.modelUsed;
+    fallbackUsed = fallbackUsed || followUpExec.fallbackUsed || modelUsed !== PRIMARY_CHAT_MODEL;
   }
 
   // Deterministic command-to-action fallback when Gemini replied verbally to an explicit direct command without calling tool
   if (!uiStateOut.characterAction) {
     const cmdEval = sharedCommandEngine.evaluateUtterance(params.userText);
     if (cmdEval.shouldExecute && cmdEval.action) {
-      uiStateOut.characterAction = {
-        eventId: cmdEval.action.id,
-        objectSlug: cmdEval.action.objectSlug,
-        behaviorState: cmdEval.action.behaviorState,
-      };
+      const fallbackExecId = `text_fb_${cmdEval.action.id}_${Date.now()}`;
+      if (sharedCommandEngine.executor.tryClaimExecution(fallbackExecId)) {
+        uiStateOut.characterAction = {
+          eventId: cmdEval.action.id,
+          objectSlug: cmdEval.action.objectSlug,
+          behaviorState: cmdEval.action.behaviorState,
+          executionId: fallbackExecId,
+          source: 'fallback_parser',
+        };
+      }
     }
   }
 
@@ -672,6 +736,99 @@ export async function generateSocioTextTurn(params: {
     characterAction: seriousMode ? null : (uiStateOut.characterAction ?? null),
     libraryUpdated: Boolean(uiStateOut.libraryUpdated),
     memoriesUsed: retrievedMemories.map((m) => ({ id: m.id, title: m.title, scope: m.scope })),
+    modelUsed,
+    fallbackUsed,
+    latencyMs: Date.now() - startMs,
+  };
+}
+
+export async function transcribeUserVoice(params: {
+  audioBase64: string;
+  mimeType: string;
+  aiClient?: Pick<GoogleGenAI, 'models'>;
+  sleepFn?: (ms: number) => Promise<void>;
+}): Promise<string> {
+  const ai = params.aiClient ?? getGeminiClient();
+  const execResult = await executeWithModelFallback({
+    models: [...TRANSCRIBE_MODEL_CHAIN],
+    maxAttemptsPerModel: 1,
+    baseDelayMs: 320,
+    maxTotalTimeMs: 11_000,
+    sleepFn: params.sleepFn,
+    fn: (model) =>
+      ai.models.generateContent({
+        model,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  data: params.audioBase64,
+                  mimeType: params.mimeType,
+                },
+              },
+              {
+                text:
+                  'Transcribe literalmente en español de España lo que dice la persona en este audio. ' +
+                  'Devuelve únicamente el texto transcrito, sin comillas ni explicaciones. ' +
+                  'Si solo hay silencio o ruido sin palabras inteligibles, responde exactamente: [SILENCIO]',
+              },
+            ],
+          },
+        ],
+        ...(model === PRIMARY_CHAT_MODEL
+          ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
+          : {}),
+      }),
+  });
+
+  return (execResult.value.text || '').trim();
+}
+
+export async function generateSocioVoiceTurn(params: {
+  db: SocioDatabase;
+  memberId: string | null;
+  deviceId: string | null;
+  scope: MemoryScope;
+  audioBase64: string;
+  mimeType: string;
+  register?: VoiceRegister;
+  aiClient?: Pick<GoogleGenAI, 'models'>;
+  sleepFn?: (ms: number) => Promise<void>;
+}) {
+  const startMs = Date.now();
+  const transcript = await transcribeUserVoice({
+    audioBase64: params.audioBase64,
+    mimeType: params.mimeType,
+    aiClient: params.aiClient,
+    sleepFn: params.sleepFn,
+  });
+
+  if (!transcript || /^\[?SILENCIO\]?\.?$/i.test(transcript)) {
+    return {
+      silent: true as const,
+      transcript: '',
+      latencyMs: Date.now() - startMs,
+    };
+  }
+
+  const turn = await generateSocioTextTurn({
+    db: params.db,
+    memberId: params.memberId,
+    deviceId: params.deviceId,
+    scope: params.scope,
+    userText: transcript,
+    register: params.register,
+    origin: 'voice',
+    aiClient: params.aiClient,
+    sleepFn: params.sleepFn,
+  });
+
+  return {
+    silent: false as const,
+    transcript,
+    ...turn,
     latencyMs: Date.now() - startMs,
   };
 }
@@ -681,7 +838,16 @@ export async function synthesizeSocioSpeech(params: {
   model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts';
   voiceName: GeminiVoiceName;
   register?: VoiceRegister;
-}): Promise<{ wavBase64: string; mimeType: string; latencyMs: number }> {
+  aiBetaClient?: Pick<GoogleGenAI, 'models'>;
+  aiAlphaClient?: Pick<GoogleGenAI, 'models'>;
+  sleepFn?: (ms: number) => Promise<void>;
+}): Promise<{
+  wavBase64: string;
+  mimeType: string;
+  latencyMs: number;
+  modelUsed: string;
+  fallbackUsed: boolean;
+}> {
   const startMs = Date.now();
   const registerHint = params.register ? REGISTER_STYLE_HINTS[params.register] : REGISTER_STYLE_HINTS.normal;
   const style = `${MASTER_VOCAL_INSTRUCTION} Current delivery register: ${registerHint}`;
@@ -694,86 +860,109 @@ export async function synthesizeSocioSpeech(params: {
     },
   };
 
-  let response;
-  try {
-    // Try v1beta with speechMetadata first
-    const aiBeta = getGeminiClient('v1beta');
-    response = await aiBeta.models.generateContent({
-      model: params.model,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: params.text,
-              speechMetadata: { style },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig,
-      },
-    });
-  } catch (errBeta) {
-    const msg = (errBeta as Error).message || '';
-    if (msg.includes('speechMetadata') || msg.includes('INVALID_ARGUMENT')) {
-      try {
-        // Retry with v1alpha where experimental speechMetadata fields may live
-        const aiAlpha = getGeminiClient('v1alpha');
-        response = await aiAlpha.models.generateContent({
-          model: params.model,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: params.text,
-                  speechMetadata: { style },
-                },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig,
-          },
-        });
-      } catch {
-        // Final clean fallback: v1beta with speechConfig and prompt-embedded vocal direction
-        const aiBeta = getGeminiClient('v1beta');
-        response = await aiBeta.models.generateContent({
-          model: params.model,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Say with this vocal delivery (${registerHint}): ${params.text}`,
-                },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig,
-          },
-        });
-      }
-    } else {
-      throw errBeta;
-    }
-  }
+  const alternateModel =
+    params.model === 'gemini-3.8-flash-lite-tts'
+      ? 'gemini-3.8-flash-tts'
+      : 'gemini-3.8-flash-lite-tts';
 
-  const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-  if (!base64Audio) {
-    throw new Error('Gemini TTS no devolvió audio para esta petición.');
-  }
+  const synthesizeOnSingleModel = async (targetModel: string) => {
+    let response;
+    try {
+      // Try v1beta with speechMetadata first
+      const aiBeta = params.aiBetaClient ?? getGeminiClient('v1beta');
+      response = await aiBeta.models.generateContent({
+        model: targetModel,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: params.text,
+                speechMetadata: { style },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig,
+        },
+      });
+    } catch (errBeta) {
+      const msg = (errBeta as Error).message || '';
+      if (msg.includes('speechMetadata') || msg.includes('INVALID_ARGUMENT')) {
+        try {
+          // Retry with v1alpha where experimental speechMetadata fields may live
+          const aiAlpha = params.aiAlphaClient ?? getGeminiClient('v1alpha');
+          response = await aiAlpha.models.generateContent({
+            model: targetModel,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: params.text,
+                    speechMetadata: { style },
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig,
+            },
+          });
+        } catch (errAlpha) {
+          // Only fall back to prompt-embedded direction when speechMetadata itself was unsupported (not on 503/429)
+          const alphaMsg = (errAlpha as Error).message || '';
+          if (!alphaMsg.includes('speechMetadata') && !alphaMsg.includes('INVALID_ARGUMENT')) {
+            throw errAlpha;
+          }
+          const aiBeta = params.aiBetaClient ?? getGeminiClient('v1beta');
+          response = await aiBeta.models.generateContent({
+            model: targetModel,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Say with this vocal delivery (${registerHint}): ${params.text}`,
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig,
+            },
+          });
+        }
+      } else {
+        throw errBeta;
+      }
+    }
+
+    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!base64Audio) {
+      throw new Error('Gemini TTS no devolvió audio para esta petición.');
+    }
+    return base64Audio;
+  };
+
+  const execResult = await executeWithModelFallback({
+    models: [params.model, alternateModel],
+    maxAttemptsPerModel: 2,
+    baseDelayMs: 320,
+    maxTotalTimeMs: 9_000,
+    sleepFn: params.sleepFn,
+    fn: (targetModel) => synthesizeOnSingleModel(targetModel),
+  });
 
   return {
-    wavBase64: base64Audio,
+    wavBase64: execResult.value,
     mimeType: 'audio/wav',
     latencyMs: Date.now() - startMs,
+    modelUsed: execResult.modelUsed,
+    fallbackUsed: execResult.fallbackUsed,
   };
 }

@@ -1,19 +1,72 @@
 // Real-time 16kHz PCM capture, 24kHz gapless PCM playback, WAV TTS playback,
 // instant barge-in buffer flush, and real-time RMS lip-sync envelope extraction.
 
-export function float32ToInt16Base64(float32: Float32Array): string {
-  const int16 = new Int16Array(float32.length);
-  for (let i = 0; i < float32.length; i++) {
-    const s = Math.max(-1, Math.min(1, float32[i]));
-    int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-  }
-  const bytes = new Uint8Array(int16.buffer);
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+}
+
+export function float32ToInt16Base64(float32: Float32Array): string {
+  const int16 = new Int16Array(float32.length);
+  for (let i = 0; i < float32.length; i++) {
+    const s = Math.max(-1, Math.min(1, float32[i]));
+    int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return uint8ArrayToBase64(new Uint8Array(int16.buffer));
+}
+
+export function encodeFloat32ToWavBase64(
+  samples: Float32Array,
+  sampleRate = 16000
+): string {
+  const numSamples = samples.length;
+  const dataSize = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeString = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeString(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeString(8, 'WAVE');
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeString(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    offset += 2;
+  }
+
+  return uint8ArrayToBase64(new Uint8Array(buffer));
+}
+
+function createSafeAudioContext(preferredSampleRate?: number): AudioContext {
+  if (preferredSampleRate) {
+    try {
+      return new AudioContext({ sampleRate: preferredSampleRate });
+    } catch {
+      // Fallback for browsers (e.g. older iOS Safari) that reject custom AudioContext sampleRate
+    }
+  }
+  return new AudioContext();
 }
 
 export function downsampleFloat32(
@@ -59,6 +112,15 @@ export function base64Int16ToFloat32(base64: string): Float32Array {
   return float32;
 }
 
+const MAX_BUFFERED_SAMPLES_16K = 16000 * 45; // 45s safety cap (~1.44MB WAV)
+
+export interface BufferedVoiceCaptureResult {
+  wavBase64: string;
+  durationMs: number;
+  peakRms: number;
+  sampleCount: number;
+}
+
 export class SocioAudioEngine {
   private inputCtx: AudioContext | null = null;
   private outputCtx: AudioContext | null = null;
@@ -67,6 +129,7 @@ export class SocioAudioEngine {
   private micAnalyser: AnalyserNode | null = null;
   private mediaStream: MediaStream | null = null;
   private processor: ScriptProcessorNode | null = null;
+  private silentSinkGain: GainNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private activeSources: Set<AudioBufferSourceNode> = new Set();
   private nextStartTime = 0;
@@ -76,6 +139,9 @@ export class SocioAudioEngine {
   private silenceB64Cache = new Map<number, string>();
   private prevSilenceSkippedB64: string | null = null;
   private wasVadOpen = false;
+  private bufferedChunks: Float32Array[] = [];
+  private bufferedSampleCount = 0;
+  private bufferedPeakRms = 0;
   private onRmsCallback?: (outputRms: number, inputRms: number, isPlaying: boolean) => void;
 
   public setRmsListener(cb: (outputRms: number, inputRms: number, isPlaying: boolean) => void) {
@@ -109,9 +175,13 @@ export class SocioAudioEngine {
     return this.muted;
   }
 
+  public unlockOutputAudio(): void {
+    this.ensureOutputContext();
+  }
+
   private ensureOutputContext(): AudioContext {
     if (!this.outputCtx) {
-      this.outputCtx = new AudioContext({ sampleRate: 24000 });
+      this.outputCtx = createSafeAudioContext(24000);
       this.analyser = this.outputCtx.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.55;
@@ -176,14 +246,9 @@ export class SocioAudioEngine {
     return cached;
   }
 
-  public async startMicCapture(
-    onPcmBase64: (base64: string) => void,
-    vadGate?: (samples: Float32Array, isPlaying: boolean) => boolean
-  ): Promise<void> {
+  private async openMicPipeline(onSamples16k: (samples: Float32Array) => void): Promise<void> {
     this.stopMicCapture();
     this.ensureOutputContext();
-    this.prevSilenceSkippedB64 = null;
-    this.wasVadOpen = false;
 
     this.mediaStream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -194,22 +259,40 @@ export class SocioAudioEngine {
       },
     });
 
-    this.inputCtx = new AudioContext({ sampleRate: 16000 });
+    this.inputCtx = createSafeAudioContext(16000);
+    if (this.inputCtx.state === 'suspended') {
+      await this.inputCtx.resume();
+    }
     this.sourceNode = this.inputCtx.createMediaStreamSource(this.mediaStream);
     this.micAnalyser = this.inputCtx.createAnalyser();
     this.micAnalyser.fftSize = 256;
 
     this.processor = this.inputCtx.createScriptProcessor(2048, 1, 1);
+    this.silentSinkGain = this.inputCtx.createGain();
+    this.silentSinkGain.gain.value = 0;
+
     this.sourceNode.connect(this.micAnalyser);
     this.micAnalyser.connect(this.processor);
-    this.processor.connect(this.inputCtx.destination);
+    this.processor.connect(this.silentSinkGain);
+    this.silentSinkGain.connect(this.inputCtx.destination);
 
     const nativeSampleRate = this.inputCtx.sampleRate || 16000;
-
     this.processor.onaudioprocess = (e) => {
       const raw = e.inputBuffer.getChannelData(0);
       const samples =
         nativeSampleRate === 16000 ? raw : downsampleFloat32(raw, nativeSampleRate, 16000);
+      onSamples16k(samples);
+    };
+  }
+
+  public async startMicCapture(
+    onPcmBase64: (base64: string) => void,
+    vadGate?: (samples: Float32Array, isPlaying: boolean) => boolean
+  ): Promise<void> {
+    this.prevSilenceSkippedB64 = null;
+    this.wasVadOpen = false;
+
+    await this.openMicPipeline((samples) => {
       const playing = this.activeSources.size > 0 && !this.muted && this.volume > 0.05;
 
       if (vadGate) {
@@ -243,6 +326,62 @@ export class SocioAudioEngine {
       }
 
       onPcmBase64(float32ToInt16Base64(samples));
+    });
+  }
+
+  public async startBufferedMicCapture(): Promise<void> {
+    this.bufferedChunks = [];
+    this.bufferedSampleCount = 0;
+    this.bufferedPeakRms = 0;
+
+    await this.openMicPipeline((samples) => {
+      if (this.bufferedSampleCount >= MAX_BUFFERED_SAMPLES_16K) {
+        return;
+      }
+      const copy = new Float32Array(samples);
+      let sum = 0;
+      for (let i = 0; i < copy.length; i++) {
+        sum += copy[i] * copy[i];
+      }
+      const rms = Math.sqrt(sum / Math.max(1, copy.length));
+      if (rms > this.bufferedPeakRms) {
+        this.bufferedPeakRms = rms;
+      }
+      this.bufferedChunks.push(copy);
+      this.bufferedSampleCount += copy.length;
+    });
+  }
+
+  public stopBufferedMicCapture(): BufferedVoiceCaptureResult {
+    this.stopMicCapture();
+    const total = this.bufferedSampleCount;
+    const peakRms = this.bufferedPeakRms;
+    const chunks = this.bufferedChunks;
+    this.bufferedChunks = [];
+    this.bufferedSampleCount = 0;
+    this.bufferedPeakRms = 0;
+
+    if (total === 0) {
+      return {
+        wavBase64: '',
+        durationMs: 0,
+        peakRms: 0,
+        sampleCount: 0,
+      };
+    }
+
+    const merged = new Float32Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+
+    return {
+      wavBase64: encodeFloat32ToWavBase64(merged, 16000),
+      durationMs: Math.round((total / 16000) * 1000),
+      peakRms,
+      sampleCount: total,
     };
   }
 
@@ -251,6 +390,10 @@ export class SocioAudioEngine {
       this.processor.disconnect();
       this.processor.onaudioprocess = null;
       this.processor = null;
+    }
+    if (this.silentSinkGain) {
+      this.silentSinkGain.disconnect();
+      this.silentSinkGain = null;
     }
     if (this.sourceNode) {
       this.sourceNode.disconnect();
@@ -298,6 +441,9 @@ export class SocioAudioEngine {
   public async playWavBase64(wavBase64: string): Promise<void> {
     this.interruptPlayback();
     const ctx = this.ensureOutputContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
     const binary = atob(wavBase64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {

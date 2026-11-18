@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Cpu, Flame, Play, Plus, RotateCcw, Square, Trash2, UserCheck, Volume2, X } from 'lucide-react';
 import {
   VOICE_COMPARISON_PHRASES,
   type DeviceInfo,
@@ -9,11 +8,14 @@ import {
   type SmokingConfig,
   type SmokingPhase,
   type SocioExpression,
+  type SyncQueueStatus,
   type VoiceConfigState,
   type VoiceRegister,
 } from '../../../shared/types.ts';
 import { CORE_V6_EXPRESSIONS, EXPRESSION_PRESETS } from '../../engine/ExpressionManager.ts';
+import { SocioIcon } from '../icons/SocioIcons.tsx';
 import { PWAInstallButton } from '../PWAInstallButton.tsx';
+import { IconCatalogPanel } from './IconCatalogPanel.tsx';
 
 interface VoiceLabAndSettingsDrawerProps {
   open: boolean;
@@ -41,6 +43,9 @@ interface VoiceLabAndSettingsDrawerProps {
   onTestSmokingSequence: () => void;
   onInterruptSmoking: () => void;
   smokingPhase: SmokingPhase;
+  supabaseStatus?: SyncQueueStatus | null;
+  onRetrySync?: () => Promise<void>;
+  syncingRetry?: boolean;
 }
 
 const VOICES: Array<{ name: GeminiVoiceName; desc: string }> = [
@@ -83,8 +88,12 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
   onTestSmokingSequence,
   onInterruptSmoking,
   smokingPhase,
+  supabaseStatus = null,
+  onRetrySync,
+  syncingRetry = false,
 }) => {
   const [tab, setTab] = useState<'members' | 'voice' | 'personality'>(initialTab);
+  const [showIconCatalog, setShowIconCatalog] = useState(false);
   const [newName, setNewName] = useState('');
   const [newNick, setNewNick] = useState('');
   const [newBio, setNewBio] = useState('');
@@ -194,7 +203,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-neutral-400 hover:bg-white/5 hover:text-white"
             aria-label="Cerrar ajustes"
           >
-            <X className="w-5 h-5" />
+            <SocioIcon name="close" size={20} />
           </button>
         </div>
 
@@ -252,10 +261,10 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                           onClick={() => onSelectMember(m.id)}
                           className="flex items-center gap-3 text-left flex-1 min-w-0"
                         >
-                          <UserCheck
-                            className={`w-4 h-4 shrink-0 ${
-                              activeMemberId === m.id ? 'text-[#FF7900]' : 'text-neutral-600'
-                            }`}
+                          <SocioIcon
+                            name="user_check"
+                            size={16}
+                            className={activeMemberId === m.id ? 'text-[#FF7900]' : 'text-neutral-600'}
                           />
                           <div className="truncate">
                             <div className="text-sm font-medium text-white truncate">
@@ -270,7 +279,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                           className="p-2 text-neutral-500 hover:text-[#FF5A4E]"
                           aria-label={`Eliminar a ${m.displayName}`}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <SocioIcon name="trash" size={16} />
                         </button>
                       </div>
                     ))
@@ -307,7 +316,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                   type="submit"
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF7900] px-4 py-2 text-xs font-semibold text-[#080808]"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <SocioIcon name="plus" size={14} />
                   Registrar colega
                 </button>
               </form>
@@ -399,7 +408,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                         onClick={() => handleTestPhrase(phrase, idx)}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-[#FF7900] hover:text-[#080808] transition-colors whitespace-nowrap shrink-0"
                       >
-                        <Play className="w-3 h-3" />
+                        <SocioIcon name="play" size={12} />
                         {playingPhraseIdx === idx ? 'Generando...' : 'Probar'}
                       </button>
                     </div>
@@ -414,7 +423,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                   onClick={() => handleSaveVoice('live')}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF7900] px-4 py-2 text-xs font-semibold text-[#080808]"
                 >
-                  <Volume2 className="w-3.5 h-3.5" />
+                  <SocioIcon name="speaker" size={14} />
                   Usar en Gemini Live + TTS
                 </button>
                 <button
@@ -524,7 +533,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                 <div className="space-y-4 border-t border-white/10 pt-4">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <Flame className="w-4 h-4 text-[#FF7900]" />
+                      <SocioIcon name="ember" size={16} className="text-[#FF7900]" />
                       <h4 className="text-xs font-semibold text-white">
                         Cigarro digital autónomo (V1.0)
                       </h4>
@@ -790,7 +799,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF7900] px-3.5 py-2 text-xs font-semibold text-[#080808]"
                     >
-                      <Play className="w-3.5 h-3.5" />
+                      <SocioIcon name="play" size={14} />
                       Probar secuencia ahora
                     </button>
                     <button
@@ -798,7 +807,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                       onClick={onInterruptSmoking}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171717] px-3 py-2 text-xs font-medium text-neutral-200 hover:bg-white/10"
                     >
-                      <Square className="w-3 h-3" />
+                      <SocioIcon name="stop" size={12} />
                       Retirar cigarro
                     </button>
                     <button
@@ -807,17 +816,66 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                       className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs text-neutral-400 hover:text-white"
                       title="Restablecer parámetros por defecto"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
+                      <SocioIcon name="reset" size={14} />
                       Por defecto
                     </button>
                   </div>
                 </div>
               </div>
 
+              <div className="space-y-3 border-t border-white/10 pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <SocioIcon name="sync" size={16} className="text-[#FF7900]" />
+                    Sincronización Cloud (Supabase)
+                  </h3>
+                  {onRetrySync && (
+                    <button
+                      type="button"
+                      disabled={syncingRetry}
+                      onClick={() => void onRetrySync()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171717] px-3 py-1.5 text-xs font-medium text-white hover:border-[#FF7900]/60 disabled:opacity-50"
+                    >
+                      <SocioIcon name="sync" size={13} />
+                      {syncingRetry ? 'Sincronizando...' : 'Reintentar cola'}
+                    </button>
+                  )}
+                </div>
+                <div className="rounded-xl bg-[#171717] px-3.5 py-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-neutral-400">Estado</span>
+                    <span className={supabaseStatus?.ready ? 'text-[#FF7900] font-medium' : 'text-neutral-300'}>
+                      {supabaseStatus?.ready
+                        ? 'Conectado'
+                        : supabaseStatus?.configured
+                          ? 'Reintentando en cola local'
+                          : 'Solo SQLite local'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between font-mono-tabular">
+                    <span className="text-neutral-400">Pendientes / Fallidos</span>
+                    <span className="text-white">
+                      {supabaseStatus?.pendingCount ?? 0} / {supabaseStatus?.failedCount ?? 0}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowIconCatalog(true)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#171717] px-3.5 py-2 text-xs font-medium text-white hover:border-[#FF7900]/60"
+                  >
+                    <SocioIcon name="palette_catalog" size={16} variant="duotone" className="text-[#FF7900]" />
+                    Catálogo de Iconos SOCIO
+                  </button>
+                </div>
+              </div>
+
               <div className="space-y-2 border-t border-white/10 pt-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                    <Cpu className="w-4 h-4 text-[#FF7900]" />
+                    <SocioIcon name="hardware" size={16} className="text-[#FF7900]" />
                     Dispositivos conectados ({devices.length})
                   </h3>
                   <PWAInstallButton />
@@ -840,6 +898,8 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
           )}
         </div>
       </div>
+
+      <IconCatalogPanel open={showIconCatalog} onClose={() => setShowIconCatalog(false)} />
     </div>
   );
 };

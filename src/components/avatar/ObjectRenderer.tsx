@@ -119,3 +119,6 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
     </g>
   );
 };
+
+export const ObjectAnimator = ObjectRenderer;
+

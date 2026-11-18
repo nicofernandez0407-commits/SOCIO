@@ -54,88 +54,90 @@ function drawSocioIcon(size, maskablePaddingRatio = 0) {
   const cx = size / 2;
   const cy = size / 2;
   const scale = 1 - maskablePaddingRatio * 2;
-  const rOuter = (size * 0.44) * scale;
+  const span = size * scale;
 
-  function setPixel(x, y, r, g, b, a = 255) {
-    if (x < 0 || y < 0 || x >= size || y >= size) return;
+  function blendWhite(x, y, alpha) {
+    if (x < 0 || y < 0 || x >= size || y >= size || alpha <= 0) return;
+    const clamped = Math.min(1, Math.max(0, alpha));
     const idx = (y * size + x) * 4;
-    buf[idx] = r;
-    buf[idx + 1] = g;
-    buf[idx + 2] = b;
-    buf[idx + 3] = a;
+    const inv = 1 - clamped;
+    buf[idx] = Math.round(buf[idx] * inv + 255 * clamped);
+    buf[idx + 1] = Math.round(buf[idx + 1] * inv + 255 * clamped);
+    buf[idx + 2] = Math.round(buf[idx + 2] * inv + 255 * clamped);
+    buf[idx + 3] = 255;
   }
 
-  function fillCircle(x0, y0, radius, r, g, b) {
-    const minX = Math.max(0, Math.floor(x0 - radius - 1));
-    const maxX = Math.min(size - 1, Math.ceil(x0 + radius + 1));
-    const minY = Math.max(0, Math.floor(y0 - radius - 1));
-    const maxY = Math.min(size - 1, Math.ceil(y0 + radius + 1));
+  function fillWhiteOval(ox, oy, rx, ry) {
+    const minX = Math.max(0, Math.floor(ox - rx - 2));
+    const maxX = Math.min(size - 1, Math.ceil(ox + rx + 2));
+    const minY = Math.max(0, Math.floor(oy - ry - 2));
+    const maxY = Math.min(size - 1, Math.ceil(oy + ry + 2));
+    const aaWidth = 1.25 / Math.min(rx, ry);
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
-        const d = Math.hypot(x - x0, y - y0);
-        if (d <= radius) setPixel(x, y, r, g, b);
+        const dx = (x - ox) / rx;
+        const dy = (y - oy) / ry;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= 1 - aaWidth) {
+          blendWhite(x, y, 1);
+        } else if (dist < 1 + aaWidth) {
+          const cov = 1 - (dist - (1 - aaWidth)) / (2 * aaWidth);
+          blendWhite(x, y, cov);
+        }
       }
     }
   }
 
-  function drawLine(x1, y1, x2, y2, thickness, r, g, b) {
-    const steps = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) * 2));
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      fillCircle(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, thickness / 2, r, g, b);
+  function stampWhiteDisc(dx, dy, radius) {
+    const minX = Math.max(0, Math.floor(dx - radius - 1.5));
+    const maxX = Math.min(size - 1, Math.ceil(dx + radius + 1.5));
+    const minY = Math.max(0, Math.floor(dy - radius - 1.5));
+    const maxY = Math.min(size - 1, Math.ceil(dy + radius + 1.5));
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const d = Math.hypot(x - dx, y - dy);
+        if (d <= radius - 0.75) {
+          blendWhite(x, y, 1);
+        } else if (d < radius + 0.75) {
+          blendWhite(x, y, 1 - (d - (radius - 0.75)) / 1.5);
+        }
+      }
     }
   }
 
-  // Deep black background #080808
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      setPixel(x, y, 8, 8, 8, 255);
-    }
+  // Pure black background (#000000)
+  for (let i = 0; i < size * size; i++) {
+    const idx = i * 4;
+    buf[idx] = 0;
+    buf[idx + 1] = 0;
+    buf[idx + 2] = 0;
+    buf[idx + 3] = 255;
   }
 
-  // Orange ring + graphite dial
-  fillCircle(cx, cy, rOuter, 255, 121, 0);
-  fillCircle(cx, cy, rOuter * 0.94, 17, 17, 17);
+  // Two clean white oval eyes (zero pupils, zero eyebrows)
+  const eyeOffsetX = span * 0.156;
+  const eyeY = cy - span * 0.086;
+  const eyeRx = span * 0.078;
+  const eyeRy = span * 0.109;
+  fillWhiteOval(cx - eyeOffsetX, eyeY, eyeRx, eyeRy);
+  fillWhiteOval(cx + eyeOffsetX, eyeY, eyeRx, eyeRy);
 
-  // Expressive eyes
-  const eyeOffsetX = rOuter * 0.36;
-  const eyeY = cy - rOuter * 0.12;
-  const eyeR = rOuter * 0.21;
-  fillCircle(cx - eyeOffsetX, eyeY, eyeR, 255, 255, 255);
-  fillCircle(cx + eyeOffsetX, eyeY, eyeR, 255, 255, 255);
-
-  // Pupils
-  const pupilR = eyeR * 0.45;
-  fillCircle(cx - eyeOffsetX + pupilR * 0.25, eyeY + pupilR * 0.1, pupilR, 8, 8, 8);
-  fillCircle(cx + eyeOffsetX + pupilR * 0.25, eyeY + pupilR * 0.1, pupilR, 8, 8, 8);
-
-  // Orange eyebrows (asymmetrical cheeky look)
-  const browT = Math.max(3, size * 0.036 * scale);
-  drawLine(
-    cx - eyeOffsetX - eyeR * 0.9,
-    eyeY - eyeR * 1.35,
-    cx - eyeOffsetX + eyeR * 0.85,
-    eyeY - eyeR * 1.45,
-    browT,
-    255,
-    121,
-    0
-  );
-  drawLine(
-    cx + eyeOffsetX - eyeR * 0.85,
-    eyeY - eyeR * 1.55,
-    cx + eyeOffsetX + eyeR * 0.9,
-    eyeY - eyeR * 1.78,
-    browT,
-    255,
-    121,
-    0
-  );
-
-  // Cheeky smirk
-  const mouthY = cy + rOuter * 0.34;
-  drawLine(cx - rOuter * 0.35, mouthY, cx + rOuter * 0.05, mouthY + rOuter * 0.09, browT * 0.9, 255, 255, 255);
-  drawLine(cx + rOuter * 0.05, mouthY + rOuter * 0.09, cx + rOuter * 0.42, mouthY - rOuter * 0.1, browT * 0.9, 255, 255, 255);
+  // Single minimalist curved white mouth (quadratic Bezier smirk)
+  const p0x = cx - span * 0.18;
+  const p0y = cy + span * 0.16;
+  const p1x = cx + span * 0.004;
+  const p1y = cy + span * 0.238;
+  const p2x = cx + span * 0.188;
+  const p2y = cy + span * 0.113;
+  const strokeRadius = Math.max(2.2, span * 0.0235);
+  const steps = Math.max(96, Math.round(span * 0.9));
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const omt = 1 - t;
+    const bx = omt * omt * p0x + 2 * omt * t * p1x + t * t * p2x;
+    const by = omt * omt * p0y + 2 * omt * t * p1y + t * t * p2y;
+    stampWhiteDisc(bx, by, strokeRadius);
+  }
 
   return encodePNG(size, size, buf);
 }
@@ -146,4 +148,4 @@ fs.writeFileSync(path.join(publicDir, 'pwa-192x192.png'), drawSocioIcon(192, 0))
 fs.writeFileSync(path.join(publicDir, 'pwa-512x512.png'), drawSocioIcon(512, 0));
 fs.writeFileSync(path.join(publicDir, 'pwa-maskable-512x512.png'), drawSocioIcon(512, 0.14));
 fs.writeFileSync(path.join(publicDir, 'apple-touch-icon.png'), drawSocioIcon(180, 0));
-console.log('Generated SOCIO PWA PNG icons in public/');
+console.log('Generated minimalist SOCIO PWA PNG icons in public/');
