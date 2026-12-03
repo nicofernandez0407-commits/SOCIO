@@ -788,6 +788,12 @@ export async function generateSocioTextTurn(params: {
   const finalRegister = uiStateOut.register || (isSeriousContext ? 'serio' : register);
   const seriousMode = Boolean(uiStateOut.seriousMode || isSeriousContext);
 
+  // Diagnóstico ligero por turno (sin el texto del usuario): modelo, latencia y herramientas usadas.
+  console.info(
+    `[socio-turn] model=${modelUsed} fallback=${fallbackUsed} latencyMs=${Date.now() - startMs} tools=${
+      (firstExec.value.functionCalls || []).map((c) => c.name).join(',') || '-'
+    }`
+  );
   persistUserMessage();
   const savedMsg = params.db.addMessage({
     createdAtMs: Math.max(Date.now(), userMessageAtMs + 1),
