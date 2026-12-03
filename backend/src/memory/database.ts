@@ -1361,9 +1361,11 @@ export class SocioDatabase {
     expression?: string;
     register?: string;
     audioPlayed?: boolean;
+    /** Marca de tiempo explícita (ms). Permite fijar el orden usuario → SOCIO aunque se guarden juntos. */
+    createdAtMs?: number;
   }): ChatMessageItem {
     const id = `msg_${crypto.randomUUID()}`;
-    const now = new Date().toISOString();
+    const now = new Date(input.createdAtMs ?? Date.now()).toISOString();
 
     const safeMemberId =
       input.memberId &&

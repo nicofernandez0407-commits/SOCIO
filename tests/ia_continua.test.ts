@@ -129,6 +129,12 @@ test('Historial: un turno fallido no deja el mensaje del usuario huérfano (y el
     const msgs = db.getRecentMessages(convId, 10);
     assert.equal(msgs.filter((m) => m.sender === 'user').length, 1);
     assert.equal(msgs.filter((m) => m.sender === 'socio').length, 1);
+    const user = msgs.find((m) => m.sender === 'user')!;
+    const reply = msgs.find((m) => m.sender === 'socio')!;
+    assert.ok(
+      new Date(user.createdAt).getTime() < new Date(reply.createdAt).getTime(),
+      'el mensaje del usuario debe quedar estrictamente antes que la respuesta'
+    );
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
   }

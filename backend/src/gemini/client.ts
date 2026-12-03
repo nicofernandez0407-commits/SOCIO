@@ -571,8 +571,11 @@ export async function generateSocioTextTurn(params: {
   const convId = params.db.getOrCreateConversation(params.memberId, params.scope);
   // El mensaje del usuario se persiste solo cuando el turno sale bien: así un fallo
   // de Gemini + "Reintentar" no deja mensajes duplicados/huérfanos en el historial.
+  // Hora real del mensaje del usuario (inicio del turno), para que siempre quede antes que la respuesta.
+  const userMessageAtMs = Date.now();
   const persistUserMessage = () =>
     params.db.addMessage({
+      createdAtMs: userMessageAtMs,
       conversationId: convId,
       memberId: params.memberId,
       deviceId: params.deviceId,
@@ -787,6 +790,7 @@ export async function generateSocioTextTurn(params: {
 
   persistUserMessage();
   const savedMsg = params.db.addMessage({
+    createdAtMs: Math.max(Date.now(), userMessageAtMs + 1),
     conversationId: convId,
     memberId: params.memberId,
     deviceId: params.deviceId,
