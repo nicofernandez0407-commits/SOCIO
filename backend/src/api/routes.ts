@@ -100,6 +100,11 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
       next();
       return;
     }
+    // The physical device authenticates with its own secret (x-socio-device-secret)
+    if (req.headers['x-socio-device-secret'] && verifyWaveshareSecret(req.headers['x-socio-device-secret']).ok) {
+      next();
+      return;
+    }
     const authRes = verifySocioAccessKey(req.headers['x-socio-access-key']);
     if (!authRes.ok) {
       res.status(401).json({
@@ -303,9 +308,12 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
     }
   });
 
-  router.post('/memories/search', async (req, res) => {
+  router.post('/memories/search', async (req: AuthedRequest, res) => {
     try {
-      const { memberId, query } = req.body || {};
+      const { memberId: bodyMemberId, query } = req.body || {};
+      // A signed member session wins over a client-supplied memberId (no private-memory spoofing)
+      const memberId =
+        req.socioSession && req.socioSession.role !== 'admin' ? req.socioSession.memberId : bodyMemberId;
       if (!query || typeof query !== 'string') {
         res.status(400).json({ error: 'Falta el texto de búsqueda.' });
         return;

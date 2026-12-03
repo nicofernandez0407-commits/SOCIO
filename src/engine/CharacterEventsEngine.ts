@@ -334,6 +334,10 @@ export class CharacterEventsEngine {
       if (!this.priorityManager.canPreempt(this.activeRun.priority, incomingPriority, params.category)) {
         return false;
       }
+      // The pre-empted event may have a hand/prop on screen; if the new event doesn't use the
+      // hand it would stay frozen there for the whole event (seen: coffee hand stuck during sneeze).
+      this.handEngine.withdrawImmediately();
+      this.soundEngine?.stopAll();
       this.activeRun = null;
     }
 

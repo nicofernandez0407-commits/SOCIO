@@ -1,25 +1,48 @@
 /**
  * Minimal in-memory API access-key client helper.
- * The optional SOCIO_ACCESS_KEY is stored strictly in JS memory (never localStorage/sessionStorage),
+ * The optional SOCIO_ACCESS_KEY lives in memory, and in localStorage only if the person ticks
+ * "Recordar en este dispositivo".
  * sent on HTTP requests via `x-socio-access-key` and on WebSocket handshakes via the
  * `socio-key.<base64url>` subprotocol.
  */
 
 type UnauthorizedListener = () => void;
 
-let inMemoryAccessKey = '';
+const STORAGE_KEY = 'socio_access_key';
+
+function readStoredKey(): string {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) ?? '' : '';
+  } catch {
+    return '';
+  }
+}
+
+// Optional "remember on this device": otherwise every reload / PWA relaunch asked again.
+let inMemoryAccessKey = readStoredKey();
 const unauthorizedListeners = new Set<UnauthorizedListener>();
 
 export function getSocioAccessKey(): string {
   return inMemoryAccessKey;
 }
 
-export function setSocioAccessKey(key: string): void {
+export function setSocioAccessKey(key: string, remember = false): void {
   inMemoryAccessKey = key.trim();
+  try {
+    if (remember && inMemoryAccessKey) localStorage.setItem(STORAGE_KEY, inMemoryAccessKey);
+    else localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Storage unavailable (private mode): keep it in memory only
+  }
 }
 
 export function clearSocioAccessKey(): void {
   inMemoryAccessKey = '';
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export function onAccessKeyRequired(listener: UnauthorizedListener): () => void {
@@ -46,7 +69,8 @@ export function encodeBase64UrlUtf8(raw: string): string {
 
 export function buildWsAccessProtocols(): string[] | undefined {
   if (!inMemoryAccessKey) return undefined;
-  return [`socio-key.${encodeBase64UrlUtf8(inMemoryAccessKey)}`];
+  // 'socio.v1' first: the server echoes it instead of echoing the key back
+  return ['socio.v1', `socio-key.${encodeBase64UrlUtf8(inMemoryAccessKey)}`];
 }
 
 export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {

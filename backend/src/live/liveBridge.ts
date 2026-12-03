@@ -78,7 +78,10 @@ export function buildProactivePromptCue(params: {
 export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatabase) {
   const wss = new WebSocketServer({
     noServer: true,
+    // Echo a neutral protocol: echoing `socio-key.<key>` would send the secret back in the
+    // handshake response. Old clients that only offer socio-key.* still get it echoed.
     handleProtocols: (protocols) => {
+      if (protocols.has('socio.v1')) return 'socio.v1';
       for (const proto of protocols) {
         if (proto.startsWith('socio-key.')) {
           return proto;
@@ -97,8 +100,12 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
         return;
       }
 
-      // Authenticate optional SOCIO_ACCESS_KEY BEFORE upgrading or superseding any deviceId session
-      if (isSocioAccessKeyConfigured()) {
+      // Authenticate optional SOCIO_ACCESS_KEY BEFORE upgrading or superseding any deviceId session.
+      // The physical device authenticates with its own secret instead (checked again below).
+      const isDeviceWithSecret =
+        url.searchParams.get('kind') === 'waveshare_esp32s3' &&
+        verifyWaveshareSecret(request.headers['x-socio-device-secret']).ok;
+      if (isSocioAccessKeyConfigured() && !isDeviceWithSecret) {
         const headerKey =
           typeof request.headers['x-socio-access-key'] === 'string'
             ? request.headers['x-socio-access-key']
@@ -131,7 +138,7 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
     const scope: MemoryScope = url.searchParams.get('scope') === 'private' && memberId ? 'private' : 'collective';
 
     // Strict fail-closed authentication BEFORE superseding any existing active session for deviceId
-    if (isSocioAccessKeyConfigured()) {
+    if (isSocioAccessKeyConfigured() && deviceKind !== 'waveshare_esp32s3') {
       const headerKey =
         typeof req.headers['x-socio-access-key'] === 'string'
           ? req.headers['x-socio-access-key']

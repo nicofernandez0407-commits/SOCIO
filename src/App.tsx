@@ -151,6 +151,7 @@ export default function App() {
   const [accessKeyInput, setAccessKeyInput] = useState('');
   const [accessKeyError, setAccessKeyError] = useState<string | null>(null);
   const [verifyingAccessKey, setVerifyingAccessKey] = useState(false);
+  const [rememberAccessKey, setRememberAccessKey] = useState(true);
   const commandSeqRef = useRef(0);
   const seenExecutionIdsRef = useRef<Set<string>>(new Set());
 
@@ -321,6 +322,19 @@ export default function App() {
       if (stateRes.ok) {
         const data = await stateRes.json();
         setMembers(data.members || []);
+        // A remembered colleague that no longer exists (e.g. lost data) must not stay selected
+        if (
+          activeMemberId &&
+          Array.isArray(data.members) &&
+          !data.members.some((m: { id: string }) => m.id === activeMemberId)
+        ) {
+          setActiveMemberId(null);
+          try {
+            localStorage.removeItem('socio_active_member');
+          } catch {
+            // ignore
+          }
+        }
         setMessages(data.messages || []);
         setMessagesHasMore(Boolean(data.messagesPagination?.hasMore));
         setMessagesNextCursor(data.messagesPagination?.nextCursor ?? null);
@@ -1078,7 +1092,7 @@ export default function App() {
     if (!candidate || verifyingAccessKey) return;
     setVerifyingAccessKey(true);
     setAccessKeyError(null);
-    setSocioAccessKey(candidate);
+    setSocioAccessKey(candidate, rememberAccessKey);
     try {
       const res = await apiFetch('/api/state');
       if (res.ok) {
@@ -1280,7 +1294,7 @@ export default function App() {
             <div className="space-y-1">
               <h2 className="text-base font-semibold text-white">Acceso restringido</h2>
               <p className="text-xs text-neutral-400">
-                Introduce la clave de acceso de SOCIO para esta sesión. Solo se mantiene en memoria.
+                Introduce la clave de acceso del grupo. Si marcas «Recordar», no te la volverá a pedir en este móvil.
               </p>
             </div>
             <input
@@ -1291,6 +1305,15 @@ export default function App() {
               placeholder="Clave de acceso"
               className="w-full rounded-lg border border-white/15 bg-[#171717] px-3 py-2.5 text-sm text-white placeholder-neutral-500 focus:border-[#FF7900] focus:outline-none"
             />
+            <label className="flex items-center gap-2 text-xs text-neutral-300">
+              <input
+                type="checkbox"
+                checked={rememberAccessKey}
+                onChange={(e) => setRememberAccessKey(e.target.checked)}
+                className="h-4 w-4 accent-[#FF7900]"
+              />
+              Recordar en este dispositivo
+            </label>
             {accessKeyError && (
               <p className="text-xs text-[#FF5A4E]">{accessKeyError}</p>
             )}
