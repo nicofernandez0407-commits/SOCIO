@@ -329,7 +329,9 @@ export class SocioAudioEngine {
     });
   }
 
-  public async startBufferedMicCapture(): Promise<void> {
+  public async startBufferedMicCapture(
+    onFrameRms?: (rms: number, frameMs: number) => void
+  ): Promise<void> {
     this.bufferedChunks = [];
     this.bufferedSampleCount = 0;
     this.bufferedPeakRms = 0;
@@ -349,6 +351,7 @@ export class SocioAudioEngine {
       }
       this.bufferedChunks.push(copy);
       this.bufferedSampleCount += copy.length;
+      onFrameRms?.(rms, (copy.length / 16000) * 1000);
     });
   }
 

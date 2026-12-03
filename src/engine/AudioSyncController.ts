@@ -1,4 +1,5 @@
 import { AudioController, type BufferedVoiceCaptureResult } from './AudioController.ts';
+import { TurnEndpointer, type EndpointerEvent, type TurnEndpointerOptions } from './TurnEndpointer.ts';
 
 export interface AudioSyncSample {
   outputRms: number;
@@ -227,11 +228,26 @@ export class AudioSyncController {
     this.audioCtrl.stopMicCapture();
   }
 
-  public async startBufferedListening(): Promise<void> {
+  /**
+   * Captura en búfer. Si se pasa `onEndpoint`, un TurnEndpointer avisa cuando
+   * el colega empieza a hablar, cuando termina ('end') o si nadie habla ('timeout').
+   */
+  public async startBufferedListening(
+    onEndpoint?: (event: Exclude<EndpointerEvent, 'none'>) => void,
+    endpointerOptions?: TurnEndpointerOptions
+  ): Promise<void> {
     this.resetVad();
     this.bufferedListeningActive = true;
+    const endpointer = onEndpoint ? new TurnEndpointer(endpointerOptions) : null;
     try {
-      await this.audioCtrl.startBufferedMicCapture();
+      await this.audioCtrl.startBufferedMicCapture(
+        endpointer
+          ? (rms, frameMs) => {
+              const ev = endpointer.push(rms, frameMs);
+              if (ev !== 'none') onEndpoint?.(ev);
+            }
+          : undefined
+      );
     } catch (err) {
       this.bufferedListeningActive = false;
       throw err;

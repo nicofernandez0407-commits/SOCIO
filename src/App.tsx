@@ -119,6 +119,8 @@ export default function App() {
   >(null);
   const [sendingText, setSendingText] = useState(false);
   const [pttListening, setPttListening] = useState(false);
+  // Modo conversación continua (manos libres): escucha → detecta fin de turno → responde → vuelve a escuchar.
+  const [handsFree, setHandsFree] = useState(false);
   const [sendingVoice, setSendingVoice] = useState(false);
   const [volume, setVolume] = useState(0.9);
   const [openDrawer, setOpenDrawer] = useState<'none' | 'history' | 'memory' | 'settings'>('none');
@@ -221,6 +223,10 @@ export default function App() {
   const wasPlayingRef = useRef<boolean>(false);
   const micActiveRef = useRef<boolean>(false);
   const pttListeningRef = useRef<boolean>(false);
+  const handsFreeRef = useRef<boolean>(false);
+  const handsFreeEndpointRef = useRef<((ev: 'speaking' | 'end' | 'timeout') => void) | null>(null);
+  const handsFreeRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const startPushToTalkRef = useRef<(() => Promise<void>) | null>(null);
   const wsUnsupportedRef = useRef<boolean>(false);
   const wsEverOpenedRef = useRef<boolean>(false);
   const suppressAudioTurnRef = useRef<boolean>(false);
@@ -480,7 +486,9 @@ export default function App() {
     setMicActive(false);
 
     try {
-      await audioSyncRef.current?.startBufferedListening();
+      await audioSyncRef.current?.startBufferedListening(
+        handsFreeRef.current ? (ev) => handsFreeEndpointRef.current?.(ev) : undefined
+      );
       pttListeningRef.current = true;
       setPttListening(true);
       setBehaviorState('LISTENING');
@@ -496,11 +504,11 @@ export default function App() {
   }, [sendingVoice, setBehaviorState, setExplicitGaze, setExpression, touchActivity]);
 
   const submitVoiceClip = useCallback(
-    async (wavBase64: string, mimeType: string) => {
+    async (wavBase64: string, mimeType: string): Promise<boolean> => {
       if (!navigator.onLine) {
         setBehaviorState('OFFLINE');
         setErrorBanner('Sin conexión a internet para emitir el mensaje.');
-        return;
+        return false;
       }
 
       touchActivity();
@@ -535,7 +543,7 @@ export default function App() {
           setExpression('normal');
           setExplicitGaze('center');
           setBehaviorState('IDLE');
-          return;
+          return true;
         }
 
         if (data.pendingMemories) setPendingMemories(data.pendingMemories);
@@ -582,10 +590,12 @@ export default function App() {
           await audioSyncRef.current?.playWavBase64(data.audio.wavBase64);
         }
         await refreshState();
+        return true;
       } catch (err) {
         setLastRetryTurn({ kind: 'voice', wavBase64, mimeType });
         setErrorBanner(sanitizeUiErrorMessage((err as Error).message));
         setBehaviorState('ERROR');
+        return false;
       } finally {
         setSendingVoice(false);
       }
@@ -605,6 +615,17 @@ export default function App() {
     ]
   );
 
+  const scheduleHandsFreeRelisten = useCallback((delayMs = 380) => {
+    if (handsFreeRestartTimerRef.current) clearTimeout(handsFreeRestartTimerRef.current);
+    if (!handsFreeRef.current) return;
+    handsFreeRestartTimerRef.current = setTimeout(() => {
+      handsFreeRestartTimerRef.current = null;
+      if (handsFreeRef.current && !pttListeningRef.current) {
+        void startPushToTalkRef.current?.();
+      }
+    }, delayMs);
+  }, []);
+
   const stopAndEmitPushToTalk = useCallback(async () => {
     pttListeningRef.current = false;
     setPttListening(false);
@@ -615,6 +636,7 @@ export default function App() {
       setExpression('normal');
       setExplicitGaze('center');
       setBehaviorState(navigator.onLine ? 'IDLE' : 'OFFLINE');
+      scheduleHandsFreeRelisten();
       return;
     }
 
@@ -623,11 +645,86 @@ export default function App() {
       setExplicitGaze('center');
       setBehaviorState(navigator.onLine ? 'IDLE' : 'OFFLINE');
       setErrorBanner('No se ha detectado audio en el micrófono. Comprueba que no esté silenciado.');
+      handsFreeRef.current = false;
+      setHandsFree(false);
       return;
     }
 
-    await submitVoiceClip(captured.wavBase64, 'audio/wav');
-  }, [setBehaviorState, setExplicitGaze, setExpression, submitVoiceClip]);
+    const ok = await submitVoiceClip(captured.wavBase64, 'audio/wav');
+    if (ok) {
+      scheduleHandsFreeRelisten();
+    } else if (handsFreeRef.current) {
+      // Ante un error paramos el bucle para no machacar a Gemini; el aviso permite reintentar.
+      handsFreeRef.current = false;
+      setHandsFree(false);
+    }
+  }, [scheduleHandsFreeRelisten, setBehaviorState, setExplicitGaze, setExpression, submitVoiceClip]);
+
+  const exitHandsFree = useCallback(
+    (opts: { discardCapture?: boolean } = {}) => {
+      handsFreeRef.current = false;
+      setHandsFree(false);
+      if (handsFreeRestartTimerRef.current) {
+        clearTimeout(handsFreeRestartTimerRef.current);
+        handsFreeRestartTimerRef.current = null;
+      }
+      if (opts.discardCapture && pttListeningRef.current) {
+        pttListeningRef.current = false;
+        setPttListening(false);
+        audioSyncRef.current?.stopBufferedListening();
+        setExpression('normal');
+        setExplicitGaze('center');
+        setBehaviorState(navigator.onLine ? 'IDLE' : 'OFFLINE');
+      }
+    },
+    [setBehaviorState, setExplicitGaze, setExpression]
+  );
+
+  useEffect(() => {
+    startPushToTalkRef.current = startPushToTalk;
+  }, [startPushToTalk]);
+
+  useEffect(() => {
+    handsFreeEndpointRef.current = (ev) => {
+      if (!pttListeningRef.current) return;
+      if (ev === 'speaking') {
+        touchActivity();
+        return;
+      }
+      if (ev === 'end') {
+        void stopAndEmitPushToTalk();
+        return;
+      }
+      // Nadie habla: SOCIO deja de escuchar y vuelve a reposo.
+      exitHandsFree({ discardCapture: true });
+    };
+  }, [exitHandsFree, stopAndEmitPushToTalk, touchActivity]);
+
+  useEffect(
+    () => () => {
+      if (handsFreeRestartTimerRef.current) clearTimeout(handsFreeRestartTimerRef.current);
+    },
+    []
+  );
+
+  const handleToggleHandsFree = useCallback(() => {
+    if (handsFreeRef.current) {
+      exitHandsFree({ discardCapture: true });
+      return;
+    }
+    if (liveConnected || liveConnecting || micActive) {
+      stopLiveSession();
+    }
+    handsFreeRef.current = true;
+    setHandsFree(true);
+    if (pttListeningRef.current) {
+      // Ya estaba escuchando en modo manual: reiniciamos la captura con detección de fin de turno.
+      pttListeningRef.current = false;
+      setPttListening(false);
+      audioSyncRef.current?.stopBufferedListening();
+    }
+    if (!sendingVoice) void startPushToTalk();
+  }, [exitHandsFree, liveConnected, liveConnecting, micActive, sendingVoice, startPushToTalk, stopLiveSession]);
 
   const handleToggleTalkButton = useCallback(() => {
     if (sendingVoice) return;
@@ -1152,7 +1249,7 @@ export default function App() {
 
       {/* Aviso limpio cuando incluso el modelo de respaldo está saturado tras reintentos */}
       {errorBanner && !hardwarePureMode && !degradedBubble && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 max-w-md rounded-xl border border-white/15 bg-[#121212]/95 px-3.5 py-2 text-xs text-neutral-200 shadow-lg backdrop-blur-md">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] flex items-center gap-2.5 max-w-md rounded-xl border border-white/15 bg-[#121212]/95 px-3.5 py-2 text-xs text-neutral-200 shadow-lg backdrop-blur-md">
           <span className="leading-snug">{errorBanner}</span>
           {lastRetryTurn && (
             <button
@@ -1196,6 +1293,8 @@ export default function App() {
           sendingVoice ? 'processing' : pttListening || micActive ? 'listening' : 'idle'
         }
         onToggleTalkButton={handleToggleTalkButton}
+        handsFree={handsFree}
+        onToggleHandsFree={handleToggleHandsFree}
         smokingTestSignal={smokingTestSignal}
         smokingInterruptSignal={smokingInterruptSignal}
         smokingTouchAbortSignal={smokingTouchAbortSignal}

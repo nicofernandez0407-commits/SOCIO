@@ -161,6 +161,12 @@ export interface FallbackExecutionOptions<T> {
   attemptTimeoutMs?: number;
   deadlineMs?: number;
   sleepFn?: (ms: number) => Promise<void>;
+  /**
+   * Tiempo mínimo (ms) que se reserva para el siguiente modelo de la cadena.
+   * Evita que un modelo principal lento consuma todo el presupuesto y deje
+   * al fallback con intentos de 500-800 ms condenados a fallar.
+   */
+  fallbackReserveMs?: number;
   fn: (model: string, attemptIndex: number) => Promise<T>;
 }
 
@@ -172,6 +178,11 @@ export interface FallbackExecutionResult<T> {
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export function isLocalAttemptTimeout(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return msg.startsWith('DEADLINE_EXCEEDED: intento agotado');
+}
 
 async function runWithAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
@@ -205,6 +216,7 @@ export async function executeWithModelFallback<T>(
   const maxAttemptsPerModel = opts.maxAttemptsPerModel ?? 2;
   const baseDelayMs = opts.baseDelayMs ?? 380;
   const maxTotalTimeMs = opts.maxTotalTimeMs ?? 20_000;
+  const fallbackReserveMs = Math.max(0, opts.fallbackReserveMs ?? 0);
   const sleep = opts.sleepFn ?? defaultSleep;
   const startedAt = Date.now();
   const effectiveDeadlineMs =
@@ -233,11 +245,16 @@ export async function executeWithModelFallback<T>(
       }
       totalAttempts += 1;
 
+      // Si quedan modelos detrás, este intento no puede comerse la reserva del fallback.
+      const usableMs =
+        hasMoreModels && fallbackReserveMs > 0
+          ? Math.max(1_500, remainingBeforeAttempt - fallbackReserveMs)
+          : remainingBeforeAttempt;
       const attemptBudgetMs =
         typeof opts.attemptTimeoutMs === 'number' && opts.attemptTimeoutMs > 0
-          ? Math.min(opts.attemptTimeoutMs, Math.max(200, remainingBeforeAttempt))
-          : typeof opts.deadlineMs === 'number'
-            ? Math.max(200, remainingBeforeAttempt)
+          ? Math.min(opts.attemptTimeoutMs, Math.max(200, usableMs))
+          : typeof opts.deadlineMs === 'number' || fallbackReserveMs > 0
+            ? Math.max(200, usableMs)
             : 0;
 
       try {
@@ -263,6 +280,11 @@ export async function executeWithModelFallback<T>(
         }
 
         const remainingMs = effectiveDeadlineMs - Date.now();
+        // Un modelo que ya agotó su ventana no merece un segundo intento: saltamos al siguiente.
+        const timedOut = isLocalAttemptTimeout(err);
+        if (timedOut && hasMoreModels) {
+          break;
+        }
         const hasRetryOnSameModel = attempt < maxAttemptsPerModel;
 
         if (remainingMs <= 120) {

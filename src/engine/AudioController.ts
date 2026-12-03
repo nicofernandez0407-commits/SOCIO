@@ -24,8 +24,8 @@ export class AudioController {
     return this.engine.startMicCapture(onPcmBase64, vadGate);
   }
 
-  public startBufferedMicCapture(): Promise<void> {
-    return this.engine.startBufferedMicCapture();
+  public startBufferedMicCapture(onFrameRms?: (rms: number, frameMs: number) => void): Promise<void> {
+    return this.engine.startBufferedMicCapture(onFrameRms);
   }
 
   public stopBufferedMicCapture(): BufferedVoiceCaptureResult {

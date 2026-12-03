@@ -79,6 +79,9 @@ export interface FaceAnimationEngineProps {
   allowProps?: boolean;
   talkButtonState?: TalkButtonState;
   onToggleTalkButton?: () => void;
+  /** Modo conversación continua (manos libres) activo. */
+  handsFree?: boolean;
+  onToggleHandsFree?: () => void;
   onSmokingPhaseChange?: (phase: SmokingPhase) => void;
   onCharacterEventPhase?: (activeEventId: CharacterEventId | null) => void;
   onRestModeChange?: (resting: boolean) => void;
@@ -129,6 +132,8 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
   allowProps = true,
   talkButtonState = 'idle',
   onToggleTalkButton,
+  handsFree = false,
+  onToggleHandsFree,
   onSmokingPhaseChange,
   onCharacterEventPhase,
   onRestModeChange,
@@ -698,6 +703,29 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
               <SocioIcon name="mic" size={15} />
             )}
           </button>
+          {onToggleHandsFree && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleHandsFree();
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              aria-pressed={handsFree}
+              aria-label={handsFree ? 'Desactivar conversación continua' : 'Activar conversación continua (manos libres)'}
+              title={handsFree ? 'Manos libres activado: SOCIO te escucha solo' : 'Manos libres'}
+              className={`absolute left-full ml-3 flex h-7 items-center gap-1 rounded-full border px-2.5 text-[10px] font-medium tracking-wide transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
+                handsFree
+                  ? 'border-[#FF7900] bg-[#FF7900]/15 text-[#FF7900]'
+                  : 'border-white/15 bg-transparent text-white/50 hover:border-white/35 hover:text-white'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${handsFree ? 'bg-[#FF7900] animate-pulse' : 'bg-white/40'}`}
+              />
+              AUTO
+            </button>
+          )}
         </div>
       )}
     </div>
