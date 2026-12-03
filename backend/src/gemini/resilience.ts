@@ -179,6 +179,51 @@ export interface FallbackExecutionResult<T> {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Modelos con la cuota agotada (429 RESOURCE_EXHAUSTED). Mientras dure el
+ * enfriamiento se mandan al final de la cadena para no gastar tiempo en ellos.
+ * Vive en memoria de la instancia: suficiente en Vercel, donde las instancias se reutilizan.
+ */
+const modelCooldownUntil = new Map<string, number>();
+
+export function parseRetryDelayMs(rawMessage: string): number {
+  const m1 = rawMessage.match(/retry in (?:(\d+)h)?(?:(\d+)m)?([\d.]+)s/i);
+  if (m1) {
+    const ms = ((Number(m1[1] || 0) * 60 + Number(m1[2] || 0)) * 60 + Number(m1[3] || 0)) * 1000;
+    if (ms > 0) return ms;
+  }
+  const m2 = rawMessage.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+  if (m2) return Number(m2[1]) * 1000;
+  return 60_000;
+}
+
+export function markModelExhausted(model: string, retryDelayMs: number, nowMs = Date.now()): void {
+  const capped = Math.min(Math.max(retryDelayMs, 15_000), 15 * 60_000);
+  modelCooldownUntil.set(model, nowMs + capped);
+}
+
+export function isModelCoolingDown(model: string, nowMs = Date.now()): boolean {
+  const until = modelCooldownUntil.get(model);
+  if (!until) return false;
+  if (until <= nowMs) {
+    modelCooldownUntil.delete(model);
+    return false;
+  }
+  return true;
+}
+
+export function resetModelCooldowns(): void {
+  modelCooldownUntil.clear();
+}
+
+function isQuotaError(info: GeminiErrorInfo): boolean {
+  return (
+    info.code === 429 ||
+    info.status === 'RESOURCE_EXHAUSTED' ||
+    /quota|rate limit|too many requests|resource exhausted/i.test(info.rawMessage)
+  );
+}
+
 export function isLocalAttemptTimeout(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
   return msg.startsWith('DEADLINE_EXCEEDED: intento agotado');
@@ -208,7 +253,12 @@ async function runWithAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number):
 export async function executeWithModelFallback<T>(
   opts: FallbackExecutionOptions<T>
 ): Promise<FallbackExecutionResult<T>> {
-  const uniqueModels = Array.from(new Set(opts.models.filter((m) => Boolean(m && m.trim()))));
+  const requested = Array.from(new Set(opts.models.filter((m) => Boolean(m && m.trim()))));
+  // Los modelos sin cuota pasan al final (siguen como último recurso).
+  const uniqueModels = [
+    ...requested.filter((m) => !isModelCoolingDown(m)),
+    ...requested.filter((m) => isModelCoolingDown(m)),
+  ];
   if (uniqueModels.length === 0) {
     throw new Error('No hay modelos Gemini configurados para ejecutar la petición.');
   }
@@ -280,6 +330,12 @@ export async function executeWithModelFallback<T>(
         }
 
         const remainingMs = effectiveDeadlineMs - Date.now();
+        // Cuota agotada: recordarlo y no reintentar este modelo.
+        if (isQuotaError(lastInfo)) {
+          markModelExhausted(model, parseRetryDelayMs(lastInfo.rawMessage + ' ' + String((err as Error)?.message ?? '')));
+          if (hasMoreModels) break;
+        }
+
         // Un modelo que ya agotó su ventana no merece un segundo intento: saltamos al siguiente.
         const timedOut = isLocalAttemptTimeout(err);
         if (timedOut && hasMoreModels) {

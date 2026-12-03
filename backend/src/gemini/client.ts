@@ -683,8 +683,12 @@ export async function generateSocioTextTurn(params: {
 
     // Las herramientas ya han actuado (memoria borrada, acción lanzada...). Si el segundo
     // paso falla no tiramos el turno: respondemos de forma coherente con lo ocurrido.
-    const toolOutcomeReply = buildToolOutcomeReply(executedTools);
-    try {
+    const firstText = (response.text || '').trim();
+    const toolOutcomeReply = firstText || buildToolOutcomeReply(executedTools);
+    // Si el modelo ya habló junto a la llamada a herramienta, no gastamos otra petición
+    // (ahorra latencia y cuota, que en el plan gratuito es de pocas peticiones al día).
+    const needsFollowUp = !firstText;
+    if (needsFollowUp) try {
       const followUpExec = await executeWithModelFallback({
         models: followUpChain,
         maxAttemptsPerModel: 2,
@@ -713,7 +717,9 @@ export async function generateSocioTextTurn(params: {
       response = { text: toolOutcomeReply } as unknown as typeof response;
       fallbackUsed = true;
     }
-    if (!response.text?.trim() && toolOutcomeReply) {
+    if (!needsFollowUp) {
+      response = { text: firstText } as unknown as typeof response;
+    } else if (!response.text?.trim() && toolOutcomeReply) {
       response = { text: toolOutcomeReply } as unknown as typeof response;
     }
   }

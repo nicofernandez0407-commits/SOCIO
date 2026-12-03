@@ -173,3 +173,58 @@ test('Manos libres: un golpe suelto (clic, tos corta) no abre turno', () => {
   }
   assert.deepEqual(events, ['timeout']);
 });
+
+test('Cuota agotada (429): no reintenta ese modelo, salta al respaldo y en el siguiente turno empieza por el respaldo', async () => {
+  const { resetModelCooldowns, parseRetryDelayMs } = await import('../backend/src/gemini/resilience.ts');
+  resetModelCooldowns();
+  const quota429 =
+    '{"error":{"code":429,"message":"You exceeded your current quota. Please retry in 9m42.5s.","status":"RESOURCE_EXHAUSTED"}}';
+  assert.equal(parseRetryDelayMs('Please retry in 9m42.5s.'), 582_500);
+
+  const seen: string[] = [];
+  const fn = async (model: string) => {
+    seen.push(model);
+    if (model === 'principal') throw new Error(quota429);
+    return 'ok';
+  };
+  const first = await executeWithModelFallback({ models: ['principal', 'respaldo'], maxAttemptsPerModel: 2, sleepFn: noSleep, fn });
+  assert.equal(first.modelUsed, 'respaldo');
+  assert.deepEqual(seen, ['principal', 'respaldo'], 'no debe reintentar un modelo sin cuota');
+
+  seen.length = 0;
+  const second = await executeWithModelFallback({ models: ['principal', 'respaldo'], maxAttemptsPerModel: 2, sleepFn: noSleep, fn });
+  assert.equal(second.modelUsed, 'respaldo');
+  assert.deepEqual(seen, ['respaldo'], 'el modelo sin cuota pasa al final de la cola');
+  resetModelCooldowns();
+});
+
+test('Ahorro de cuota: si Gemini ya habla junto a set_face_state, no se hace la segunda petición', async () => {
+  const db = new SocioDatabase(':memory:');
+  let calls = 0;
+  const ai = {
+    models: {
+      generateContent: async () => {
+        calls += 1;
+        const call = { id: 'f1', name: 'set_face_state', args: { expression: 'riendo' } };
+        return {
+          text: '¿Sabes por qué los pájaros no usan Facebook? Porque ya tienen Twitter.',
+          functionCalls: [call],
+          candidates: [{ content: { role: 'model', parts: [{ functionCall: call }] } }],
+        };
+      },
+    },
+  };
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const turn = await generateSocioTextTurn({
+      db, memberId: null, deviceId: 't', scope: 'collective',
+      userText: 'Cuéntame un chiste malo', aiClient: ai as never, sleepFn: noSleep,
+    });
+    assert.equal(calls, 1);
+    assert.match(turn.message.text, /Twitter/);
+    assert.equal(turn.expression, 'riendo');
+  } finally {
+    if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+  }
+});
