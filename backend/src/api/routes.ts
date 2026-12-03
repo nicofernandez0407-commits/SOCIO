@@ -22,11 +22,16 @@ import type { SocioDatabase } from '../memory/database.ts';
 import {
   createSessionToken,
   extractBearerToken,
+  isSocioAccessKeyConfigured,
   isWaveshareSecretConfigured,
   type VerifiedSessionPayload,
   verifySessionToken,
+  verifySocioAccessKey,
   verifyWaveshareSecret,
 } from './auth.ts';
+
+export const VERCEL_REQUEST_BUDGET_MS = 27_000;
+export const MIN_TTS_REMAINING_MS = 3_500;
 
 const apiLearner = new AnimationLearningEngine();
 
@@ -45,6 +50,7 @@ export interface ApiRouterDeps {
   generateTextTurn?: typeof generateSocioTextTurn;
   generateVoiceTurn?: typeof generateSocioVoiceTurn;
   synthesizeSpeech?: typeof synthesizeSocioSpeech;
+  requestBudgetMs?: number;
 }
 
 interface AuthedRequest extends Request {
@@ -82,6 +88,28 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
   const runTextTurn = deps?.generateTextTurn ?? generateSocioTextTurn;
   const runVoiceTurn = deps?.generateVoiceTurn ?? generateSocioVoiceTurn;
   const runSynthesizeSpeech = deps?.synthesizeSpeech ?? synthesizeSocioSpeech;
+  const requestBudgetMs = deps?.requestBudgetMs ?? VERCEL_REQUEST_BUDGET_MS;
+
+  // Optional SOCIO_ACCESS_KEY gate on all routes except /health
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    if (!isSocioAccessKeyConfigured()) {
+      next();
+      return;
+    }
+    const authRes = verifySocioAccessKey(req.headers['x-socio-access-key']);
+    if (!authRes.ok) {
+      res.status(401).json({
+        error: authRes.reason || 'Clave de acceso requerida.',
+        accessKeyRequired: true,
+      });
+      return;
+    }
+    next();
+  });
 
   router.use((req: AuthedRequest, res: Response, next: NextFunction) => {
     const token = extractBearerToken(req);
@@ -112,6 +140,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
       ok: true,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
       waveshareAuthConfigured: isWaveshareSecretConfigured(),
+      accessKeyProtected: isSocioAccessKeyConfigured(),
       storageMode: db.getStorageMode(),
       supabase: db.getSupabaseStatus(),
       membersCount: members.length,
@@ -380,6 +409,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         db.claimAudioOutputDevice(String(deviceId));
       }
 
+      const requestDeadlineMs = Date.now() + requestBudgetMs;
       const result = await runTextTurn({
         db,
         memberId: typeof memberId === 'string' && memberId ? memberId : null,
@@ -387,6 +417,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         scope: resolvedScope,
         userText: text.trim(),
         register: register as VoiceRegister | undefined,
+        deadlineMs: requestDeadlineMs,
       });
 
       let audio: { wavBase64: string; mimeType: string; latencyMs: number } | null = null;
@@ -394,24 +425,32 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
       let audioDegraded = false;
       let degradedReason: 'tts_unavailable' | null = null;
       if (withAudio) {
-        try {
-          const voiceCfg = db.getVoiceConfig();
-          const ttsModel =
-            voiceCfg.ttsModel === 'gemini-3.8-flash-tts'
-              ? 'gemini-3.8-flash-tts'
-              : 'gemini-3.8-flash-lite-tts';
-          audio = await runSynthesizeSpeech({
-            text: result.message.text,
-            model: ttsModel,
-            voiceName: voiceCfg.voiceName,
-            register: result.register,
-          });
-        } catch (ttsErr) {
-          const info = parseGeminiErrorInfo(ttsErr);
-          console.warn('Optional TTS failed, returning text reply:', info.rawMessage || (ttsErr as Error).message);
-          ttsWarning = info.friendlyMessage;
+        const remainingForTtsMs = requestDeadlineMs - Date.now();
+        if (remainingForTtsMs < MIN_TTS_REMAINING_MS) {
+          ttsWarning = 'Respuesta entregada en texto por límite de tiempo.';
           audioDegraded = true;
           degradedReason = 'tts_unavailable';
+        } else {
+          try {
+            const voiceCfg = db.getVoiceConfig();
+            const ttsModel =
+              voiceCfg.ttsModel === 'gemini-3.8-flash-tts'
+                ? 'gemini-3.8-flash-tts'
+                : 'gemini-3.8-flash-lite-tts';
+            audio = await runSynthesizeSpeech({
+              text: result.message.text,
+              model: ttsModel,
+              voiceName: voiceCfg.voiceName,
+              register: result.register,
+              deadlineMs: requestDeadlineMs,
+            });
+          } catch (ttsErr) {
+            const info = parseGeminiErrorInfo(ttsErr);
+            console.warn('Optional TTS failed, returning text reply:', info.rawMessage || (ttsErr as Error).message);
+            ttsWarning = info.friendlyMessage;
+            audioDegraded = true;
+            degradedReason = 'tts_unavailable';
+          }
         }
       }
 
@@ -467,6 +506,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         db.claimAudioOutputDevice(String(deviceId));
       }
 
+      const requestDeadlineMs = Date.now() + requestBudgetMs;
       const result = await runVoiceTurn({
         db,
         memberId: resolvedMemberId,
@@ -475,6 +515,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         audioBase64: audioBase64.trim(),
         mimeType: cleanMime,
         register: register as VoiceRegister | undefined,
+        deadlineMs: requestDeadlineMs,
       });
 
       if (result.silent) {
@@ -495,24 +536,32 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
       let audioDegraded = false;
       let degradedReason: 'tts_unavailable' | null = null;
       if (withAudio !== false) {
-        try {
-          const voiceCfg = db.getVoiceConfig();
-          const ttsModel =
-            voiceCfg.ttsModel === 'gemini-3.8-flash-tts'
-              ? 'gemini-3.8-flash-tts'
-              : 'gemini-3.8-flash-lite-tts';
-          audio = await runSynthesizeSpeech({
-            text: result.message.text,
-            model: ttsModel,
-            voiceName: voiceCfg.voiceName,
-            register: result.register,
-          });
-        } catch (ttsErr) {
-          const info = parseGeminiErrorInfo(ttsErr);
-          console.warn('Voice-turn TTS failed, returning text reply:', info.rawMessage || (ttsErr as Error).message);
-          ttsWarning = info.friendlyMessage;
+        const remainingForTtsMs = requestDeadlineMs - Date.now();
+        if (remainingForTtsMs < MIN_TTS_REMAINING_MS) {
+          ttsWarning = 'Respuesta entregada en texto por límite de tiempo.';
           audioDegraded = true;
           degradedReason = 'tts_unavailable';
+        } else {
+          try {
+            const voiceCfg = db.getVoiceConfig();
+            const ttsModel =
+              voiceCfg.ttsModel === 'gemini-3.8-flash-tts'
+                ? 'gemini-3.8-flash-tts'
+                : 'gemini-3.8-flash-lite-tts';
+            audio = await runSynthesizeSpeech({
+              text: result.message.text,
+              model: ttsModel,
+              voiceName: voiceCfg.voiceName,
+              register: result.register,
+              deadlineMs: requestDeadlineMs,
+            });
+          } catch (ttsErr) {
+            const info = parseGeminiErrorInfo(ttsErr);
+            console.warn('Voice-turn TTS failed, returning text reply:', info.rawMessage || (ttsErr as Error).message);
+            ttsWarning = info.friendlyMessage;
+            audioDegraded = true;
+            degradedReason = 'tts_unavailable';
+          }
         }
       }
 
@@ -550,6 +599,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         model: selectedModel,
         voiceName: selectedVoice,
         register: (register as VoiceRegister) || voiceCfg.register,
+        deadlineMs: Date.now() + requestBudgetMs,
       });
 
       res.json({

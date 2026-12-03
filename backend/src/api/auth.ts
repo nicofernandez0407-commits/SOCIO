@@ -155,3 +155,57 @@ export function verifyWaveshareSecret(provided: unknown): { ok: boolean; reason?
   }
   return { ok: true };
 }
+
+export function isSocioAccessKeyConfigured(): boolean {
+  const configured = process.env.SOCIO_ACCESS_KEY?.trim();
+  return Boolean(configured && configured !== DEFAULT_INSECURE_SECRET);
+}
+
+export function verifySocioAccessKey(provided: unknown): { ok: boolean; reason?: string } {
+  const configured = process.env.SOCIO_ACCESS_KEY?.trim();
+  if (!configured || configured === DEFAULT_INSECURE_SECRET) {
+    return { ok: true };
+  }
+  if (typeof provided !== 'string' || !provided.trim()) {
+    return {
+      ok: false,
+      reason: 'Clave de acceso requerida (SOCIO_ACCESS_KEY).',
+    };
+  }
+  const expectedDigest = crypto.createHash('sha256').update(configured).digest();
+  const providedDigest = crypto.createHash('sha256').update(provided.trim()).digest();
+  if (!crypto.timingSafeEqual(expectedDigest, providedDigest)) {
+    return {
+      ok: false,
+      reason: 'Clave de acceso inválida.',
+    };
+  }
+  return { ok: true };
+}
+
+export function extractWsAccessKeyFromProtocols(
+  protocolHeader: string | string[] | undefined
+): { key: string | null; matchedProtocol: string | null } {
+  if (!protocolHeader) return { key: null, matchedProtocol: null };
+  const raw = Array.isArray(protocolHeader) ? protocolHeader.join(',') : protocolHeader;
+  const entries = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  for (const proto of entries) {
+    if (proto.startsWith('socio-key.')) {
+      const encoded = proto.slice('socio-key.'.length).trim();
+      if (!encoded) continue;
+      try {
+        const decoded = base64UrlDecode(encoded).toString('utf8');
+        if (decoded) {
+          return { key: decoded, matchedProtocol: proto };
+        }
+      } catch {
+        // Ignore malformed base64url subprotocol
+      }
+    }
+  }
+  return { key: null, matchedProtocol: null };
+}

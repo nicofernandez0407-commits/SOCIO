@@ -1301,7 +1301,7 @@ test('HandEngine adaptive grips, mirroring, and CharacterEventsEngine immediate 
   const { CharacterEventsEngine } = await import('../src/engine/CharacterEventsEngine.ts');
   const { resolveTapAction } = await import('../src/engine/TouchController.ts');
 
-  assert.equal(HAND_OFF_WHITE, '#F2EFE9');
+  assert.equal(HAND_OFF_WHITE, '#FFFFFF');
 
   const hand = new HandEngine();
   hand.setTargetPose({
@@ -2056,7 +2056,12 @@ test('Repository integrity: zero lucide-react imports in src/, complete SOCIO_IC
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (['node_modules', 'dist', '.git', 'build'].includes(entry.name)) continue;
-        if (full.includes(`${path.sep}public${path.sep}assets${path.sep}aistudio`)) continue;
+        if (
+          full.includes(`${path.sep}public${path.sep}assets${path.sep}aistudio`) ||
+          full.includes(`${path.sep}docs${path.sep}referencias_aistudio`)
+        ) {
+          continue;
+        }
         walkFiles(full, out);
       } else if (/\.(ts|tsx|js|mjs|c|h|md|sql|svg)$/i.test(entry.name)) {
         out.push(full);
@@ -2460,4 +2465,418 @@ test('Gemini 503 resilience: parses raw JSON errors, retries quickly, falls back
   }
 });
 
+test('SOCIO v2: single-path eyes and mouth, 18 user-facing expressions, fallback safety, and blink/sleepiness animation coupler', async () => {
+  const { buildEyeGeometry } = await import('../src/components/avatar/EyeShape.tsx');
+  const { buildMouthGeometry } = await import('../src/components/avatar/Mouth.tsx');
+  const {
+    USER_FACING_EXPRESSIONS,
+    INTERNAL_ACTION_EXPRESSIONS,
+    getExpressionPose,
+    resolveBehaviorExpression,
+  } = await import('../src/engine/ExpressionManager.ts');
+  const { AnimationCoupler } = await import('../src/engine/AnimationCoupler.ts');
 
+  // 18 user-facing expressions; internal action poses excluded
+  assert.equal(USER_FACING_EXPRESSIONS.length, 18);
+  for (const internal of INTERNAL_ACTION_EXPRESSIONS) {
+    assert.equal(USER_FACING_EXPRESSIONS.includes(internal as never), false);
+  }
+
+  // Enfadado pose matches specification
+  const angry = getExpressionPose('enfadado');
+  assert.equal(angry.leftEye.lidSlant, 0.95);
+  assert.equal(angry.leftEye.squishY, 0.86);
+  assert.equal(angry.mouth.width, 86);
+  assert.equal(angry.mouth.curve, -22);
+
+  // Unknown expression safely falls back to normal
+  const fallback = getExpressionPose('expresion_inexistente_xyz' as never);
+  const normal = getExpressionPose('normal');
+  assert.deepEqual(fallback, normal);
+
+  // Behavior expression mapping for ERROR and OFFLINE
+  assert.equal(resolveBehaviorExpression('ERROR', 'normal'), 'error');
+  assert.equal(resolveBehaviorExpression('OFFLINE', 'normal'), 'desconectado');
+
+  // Single-path eye geometry: lidClose=1 collapses eye to closed line; lidSlant mirrors left vs right
+  const openLeft = buildEyeGeometry(162, 186, normal.leftEye);
+  const closedLeft = buildEyeGeometry(162, 186, { ...normal.leftEye, lidClose: 1 });
+  assert.ok(openLeft.bodyD.startsWith('M ') && openLeft.bodyD.endsWith('Z'));
+  assert.ok(closedLeft.bodyD.startsWith('M ') && closedLeft.bodyD.endsWith('Z'));
+  assert.notEqual(openLeft.bodyD, closedLeft.bodyD);
+
+  const angryLeft = buildEyeGeometry(162, 186, angry.leftEye);
+  const angryRight = buildEyeGeometry(304, 186, angry.rightEye);
+  assert.notEqual(angryLeft.bodyD, angryRight.bodyD);
+
+  const arcEye = buildEyeGeometry(162, 186, { ...normal.leftEye, arcBlend: 1 });
+  const sleepEye = buildEyeGeometry(162, 186, { ...normal.leftEye, closedLine: 1 });
+  assert.ok(arcEye.bodyD.includes('C ') && sleepEye.bodyD.includes('C '));
+
+  // Single-path mouth geometry: closed lips coincide, continuous open, elliptical O at roundness=1
+  const closedMouth = buildMouthGeometry({ width: 70, curve: 18, openness: 0, roundness: 0, asymmetry: 0, tiltDeg: 0, offsetX: 0, offsetY: 0 });
+  const openMouth = buildMouthGeometry({ width: 70, curve: 18, openness: 0.65, roundness: 0.3, asymmetry: 0, tiltDeg: 0, offsetX: 0, offsetY: 0 });
+  const oMouth = buildMouthGeometry({ width: 32, curve: 0, openness: 0.72, roundness: 1, asymmetry: 0, tiltDeg: 0, offsetX: 0, offsetY: 0 });
+  assert.ok(closedMouth.d.startsWith('M ') && closedMouth.d.endsWith('Z'));
+  assert.equal(closedMouth.isOpen, false);
+  assert.equal(openMouth.isOpen, true);
+  assert.notEqual(closedMouth.d, openMouth.d);
+  assert.ok(oMouth.d.includes('C '));
+
+  // Coupler drives sleepiness smoothly in SLEEPING and periodic ERROR glitch
+  const coupler = new AnimationCoupler();
+  const inactiveSmoking = {
+    active: false,
+    phase: 'RESTING' as const,
+    cigaretteVisible: false,
+    side: 'right' as const,
+    slideProgress: 0,
+    inhaleTiltDeg: 0,
+    ember: { glowIntensity: 0, radiusScale: 1, pulsePhase: 0 },
+    smokeParticles: [],
+    facialMod: {
+      eyeRelaxFactor: 0,
+      mouthCornerLift: 0,
+      mouthExhaleOpen: 0,
+      mouthExhaleRound: 0,
+      mouthExhaleDropY: 0,
+    },
+    currentPuff: 0,
+    totalPuffs: 0,
+  };
+  const baseStep = {
+    dt: 0.016,
+    explicitGaze: 'center' as const,
+    touchReaction: null,
+    mouthOpenness: 0,
+    inputLevel: 0,
+    smokingFrame: inactiveSmoking as never,
+    reducedMotion: false,
+  };
+  let frame = coupler.step({
+    ...baseStep,
+    nowMs: 1000,
+    behaviorState: 'SLEEPING',
+    activeExpression: 'normal',
+  });
+  for (let i = 1; i <= 180; i++) {
+    frame = coupler.step({
+      ...baseStep,
+      nowMs: 1000 + i * 16,
+      behaviorState: 'SLEEPING',
+      activeExpression: 'normal',
+    });
+  }
+  assert.ok(
+    (frame.targetLeftEye.lidClose ?? 0) > 0.85,
+    `Expected sleeping eye lidClose > 0.85, got ${frame.targetLeftEye.lidClose}`
+  );
+
+  let sawGlitch = false;
+  for (let i = 0; i < 300; i++) {
+    const f = coupler.step({
+      ...baseStep,
+      nowMs: 5000 + i * 16,
+      behaviorState: 'ERROR',
+      activeExpression: 'error',
+    });
+    if (Math.abs(f.targetLeftEye.offsetX) >= 5.5) sawGlitch = true;
+  }
+  assert.equal(sawGlitch, true, 'Expected periodic ERROR horizontal glitch');
+});
+
+test('SOCIO v2: hands, objects, palette rules, and actions storyboard coordinates', async () => {
+  const { HandEngine, HAND_OFF_WHITE } = await import('../src/engine/HandEngine.ts');
+  const { ObjectEngine } = await import('../src/engine/ObjectEngine.ts');
+  const { CharacterEventsEngine } = await import('../src/engine/CharacterEventsEngine.ts');
+
+  assert.equal(HAND_OFF_WHITE, '#FFFFFF');
+
+  // HandEngine strict 0/1 opacity & twin mirror support
+  const hand = new HandEngine();
+  assert.equal(hand.getPose().opacity, 0);
+  hand.setTargetPose({ visible: true, x: 260, y: 402, twin: true, grip: 'clap' });
+  const entered = hand.step(0.016);
+  assert.equal(entered.opacity, 1);
+  assert.equal(entered.twin, true);
+
+  hand.withdrawImmediately();
+  const withdrawing = hand.step(0.016);
+  assert.equal(withdrawing.opacity, 1);
+  let settled = withdrawing;
+  for (let i = 0; i < 90; i++) {
+    settled = hand.step(0.016);
+  }
+  assert.equal(settled.opacity, 0);
+
+  // ObjectEngine built-in palette & sunglasses anchor/scale
+  const objEngine = new ObjectEngine();
+  const sunglasses = objEngine.get('sunglasses');
+  assert.ok(sunglasses);
+  assert.equal(sunglasses.anchorX, 115);
+  assert.equal(sunglasses.anchorY, 34);
+  assert.equal(sunglasses.defaultScale, 1.2);
+
+  for (const slug of ['beer_bottle', 'coffee_cup', 'sunglasses', 'cigar', 'celebration_confetti', 'reaction_cloud']) {
+    const asset = objEngine.get(slug);
+    assert.ok(asset, `Missing built-in object ${slug}`);
+    assert.equal(asset.svgMarkup.includes('#2A5B2F'), false, `Prohibited green in ${slug}`);
+    assert.equal(asset.svgMarkup.includes('#3B2314'), false, `Prohibited brown in ${slug}`);
+    assert.equal(asset.svgMarkup.includes('#D4883A'), false, `Prohibited beige in ${slug}`);
+    assert.equal(asset.svgMarkup.includes('#F2F2F2'), false, `Prohibited gray in ${slug}`);
+    assert.equal(asset.svgMarkup.includes('opacity="0.22"'), false, `Prohibited translucent overlay in ${slug}`);
+  }
+
+  // CharacterEventsEngine action coordinates & expressions
+  const evHand = new HandEngine();
+  const ev = new CharacterEventsEngine(evHand, null);
+  const guards = {
+    behaviorState: 'IDLE' as const,
+    isPlayingAudio: false,
+    isMicActive: false,
+    hasPendingResponse: false,
+    isRestMode: false,
+    isOffline: false,
+    isDocumentHidden: false,
+    isSmokingActive: false,
+    allowProps: true,
+  };
+  const participantEstimate = { estimatedCount: 1 as const, conversationActivity: 'normal' as const, lastSpeakerSwitchMs: 0 };
+  const runAt = (eventId: Parameters<typeof ev.startEvent>[0]['eventId'], elapsedSec: number) => {
+    ev.interruptAll(true);
+    ev.startEvent({ eventId, category: 'commanded', nowMs: 10_000 });
+    return ev.step({ dt: elapsedSec, nowMs: 10_000 + Math.round(elapsedSec * 1000), guards, participantEstimate });
+  };
+
+  runAt('clap', 1.0);
+  let hPose = evHand.step(0.5);
+  assert.equal(hPose.twin, true);
+  assert.ok(Math.abs(hPose.y - 402) < 12, `Expected clap hand y near 402, got ${hPose.y}`);
+
+  runAt('wave', 1.2);
+  for (let i = 0; i < 20; i++) hPose = evHand.step(0.05);
+  assert.ok(Math.abs(hPose.x - 392) < 18, `Expected wave hand x near 392, got ${hPose.x}`);
+  assert.ok(Math.abs(hPose.y - 286) < 18, `Expected wave hand y near 286, got ${hPose.y}`);
+
+  runAt('celebrate', 1.2);
+  for (let i = 0; i < 20; i++) hPose = evHand.step(0.05);
+  assert.ok(Math.abs(hPose.x - 394) < 18, `Expected celebrate hand x near 394, got ${hPose.x}`);
+  assert.ok(Math.abs(hPose.y - 292) < 18, `Expected celebrate hand y near 292, got ${hPose.y}`);
+
+  const sleepOut = runAt('sleep', 2.0);
+  assert.equal(sleepOut.objectState.visible, true);
+  assert.equal(sleepOut.objectState.x, 370);
+  assert.equal(sleepOut.objectState.y, 132);
+
+  const yawnOut = runAt('yawn', 1.2);
+  assert.equal(yawnOut.expressionOverride, 'bostezando');
+  assert.equal(yawnOut.mouthSquishOverride, 0.95);
+
+  const sneezeOut = runAt('sneeze', 0.5);
+  assert.equal(sneezeOut.expressionOverride, 'apretado');
+
+  const glassesOut = runAt('wear_glasses', 2.0);
+  assert.equal(glassesOut.expressionOverride, 'chulo');
+
+  runAt('drink_beer', 6.2 * 0.85);
+  hPose = evHand.step(0.05);
+  assert.equal(hPose.visible, true, 'Hand must stay with beer bottle until t = 0.88');
+});
+
+test('SOCIO v2: SOCIO_ACCESS_KEY auth (HTTP + WS auth-before-supersede), 27s deadline TTS skip, 8s/60s hydrator, cron, and moved assets', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { WebSocket } = await import('ws');
+  const {
+    createVercelApp,
+    createCloudHydrator,
+    SUPABASE_REHYDRATE_INTERVAL_MS,
+    SUPABASE_FAILURE_BACKOFF_MS,
+  } = await import('../api/index.ts');
+  const { attachLiveWebSocketServer } = await import('../backend/src/live/liveBridge.ts');
+
+  // 1. vercel.json cron & moved reference assets
+  const vercelCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8'));
+  assert.ok(
+    Array.isArray(vercelCfg.crons) &&
+      vercelCfg.crons.some((c: { path: string; schedule: string }) => c.path === '/api/health' && c.schedule === '17 6 * * *')
+  );
+  assert.equal(fs.existsSync(path.join(process.cwd(), 'public/assets/aistudio')), false);
+  assert.equal(fs.existsSync(path.join(process.cwd(), 'docs/referencias_aistudio')), true);
+
+  // 2. Cloud hydrator re-hydrates after >8s and backs off 60s after failure
+  assert.equal(SUPABASE_REHYDRATE_INTERVAL_MS, 8_000);
+  assert.equal(SUPABASE_FAILURE_BACKOFF_MS, 60_000);
+  let now = 100_000;
+  let syncCalls = 0;
+  let shouldWarn = false;
+  const fakeDb = {
+    initCloudSync: async () => {
+      syncCalls += 1;
+      return shouldWarn ? { enabled: true, warning: 'timeout' } : { enabled: true };
+    },
+  };
+  const ensureHydrated = createCloudHydrator(() => fakeDb as never, () => now);
+  await ensureHydrated();
+  assert.equal(syncCalls, 1);
+  now += 5_000;
+  await ensureHydrated();
+  assert.equal(syncCalls, 1, 'Should not re-hydrate within 8s');
+  now += 4_000; // 9s elapsed
+  await ensureHydrated();
+  assert.equal(syncCalls, 2, 'Should re-hydrate after >8s');
+
+  // Failure triggers 60s backoff
+  shouldWarn = true;
+  now += 9_000;
+  await ensureHydrated();
+  assert.equal(syncCalls, 3);
+  now += 30_000;
+  await ensureHydrated();
+  assert.equal(syncCalls, 3, 'Should stay in 60s backoff after failure');
+  now += 35_000; // 65s since failure
+  shouldWarn = false;
+  await ensureHydrated();
+  assert.equal(syncCalls, 4, 'Should retry after 60s backoff');
+
+  // 3. SOCIO_ACCESS_KEY HTTP protection + 27s deadline skipping TTS when <3.5s remains
+  const prevAccessKey = process.env.SOCIO_ACCESS_KEY;
+  process.env.SOCIO_ACCESS_KEY = 'socio-secret-key-test';
+  let ttsCalled = 0;
+  const db = new SocioDatabase(':memory:');
+  const app = createVercelApp(db, {
+    requestBudgetMs: 2_000, // less than 3.5s threshold -> must skip TTS
+    generateTextTurn: async ({ db: targetDb, memberId, deviceId, scope }) => {
+      const convId = targetDb.getOrCreateConversation(memberId, scope);
+      const msg = targetDb.addMessage({
+        conversationId: convId,
+        memberId,
+        deviceId,
+        sender: 'socio',
+        text: 'Respuesta rápida dentro del plazo.',
+      });
+      return {
+        message: msg,
+        expression: 'normal' as const,
+        endReaction: undefined,
+        gaze: 'center' as const,
+        prop: 'none' as const,
+        seriousMode: false,
+        register: 'normal' as const,
+        characterAction: null,
+        libraryUpdated: false,
+        memoriesUsed: [],
+        modelUsed: 'gemini-3.1-flash-lite',
+        fallbackUsed: false,
+        latencyMs: 10,
+      };
+    },
+    synthesizeSpeech: async () => {
+      ttsCalled += 1;
+      return {
+        wavBase64: 'AAAA',
+        mimeType: 'audio/wav',
+        latencyMs: 5,
+        modelUsed: 'gemini-3.8-flash-lite-tts',
+        fallbackUsed: false,
+      };
+    },
+  });
+
+  const server = http.createServer(app);
+  attachLiveWebSocketServer(server, db);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const wsBaseUrl = `ws://127.0.0.1:${addr.port}`;
+
+  try {
+    // /api/health always stays open
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+
+    // /api/state requires x-socio-access-key
+    const unauthState = await fetch(`${baseUrl}/api/state`);
+    assert.equal(unauthState.status, 401);
+
+    const authState = await fetch(`${baseUrl}/api/state`, {
+      headers: { 'x-socio-access-key': 'socio-secret-key-test' },
+    });
+    assert.equal(authState.status, 200);
+
+    // Tight request budget skips TTS when <3.5s remains
+    const tightChat = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-socio-access-key': 'socio-secret-key-test',
+      },
+      body: JSON.stringify({ text: 'Hola', withAudio: true }),
+    });
+    assert.equal(tightChat.status, 200);
+    const tightBody = await tightChat.json();
+    assert.equal(tightBody.audio, null);
+    assert.equal(tightBody.audioDegraded, true);
+    assert.equal(ttsCalled, 0, 'TTS must be skipped when <3.5s remains in request budget');
+
+    // WebSocket /ws/live authenticates via socio-key.<base64url> and rejects unauthorized attempts BEFORE upgrading/superseding
+    const encodedKey = Buffer.from('socio-secret-key-test', 'utf8').toString('base64url');
+    const authWs = new WebSocket(`${wsBaseUrl}/ws/live?deviceId=shared_device_1`, [`socio-key.${encodedKey}`]);
+    await new Promise<void>((resolve, reject) => {
+      authWs.once('open', () => resolve());
+      authWs.once('error', reject);
+    });
+    assert.equal(authWs.protocol, `socio-key.${encodedKey}`);
+
+    let supersededReason = '';
+    authWs.once('close', (_code, reasonBuf) => {
+      supersededReason = reasonBuf.toString('utf8');
+    });
+
+    // Attempt unauthorized WS connection (no key) with the SAME deviceId -> rejected 401 on HTTP upgrade
+    const unauthWsStatus = await new Promise<number>((resolve, reject) => {
+      const badWs = new WebSocket(`${wsBaseUrl}/ws/live?deviceId=shared_device_1`);
+      badWs.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      badWs.once('open', () => {
+        badWs.close();
+        resolve(200);
+      });
+      badWs.once('error', (err) => {
+        if (!String(err).includes('401')) reject(err);
+      });
+    });
+    assert.equal(unauthWsStatus, 401);
+
+    // Attempt unauthorized WS connection (wrong key) with the SAME deviceId -> rejected 401 on HTTP upgrade
+    const wrongKey = Buffer.from('wrong-key', 'utf8').toString('base64url');
+    const wrongKeyStatus = await new Promise<number>((resolve, reject) => {
+      const badWs = new WebSocket(`${wsBaseUrl}/ws/live?deviceId=shared_device_1`, [`socio-key.${wrongKey}`]);
+      badWs.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      badWs.once('open', () => {
+        badWs.close();
+        resolve(200);
+      });
+      badWs.once('error', (err) => {
+        if (!String(err).includes('401')) reject(err);
+      });
+    });
+    assert.equal(wrongKeyStatus, 401);
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.notEqual(
+      supersededReason,
+      'Superseded by new live session',
+      'Unauthorized WS attempt must NOT supersede an active device session'
+    );
+    if (authWs.readyState === WebSocket.OPEN) {
+      authWs.close();
+    }
+  } finally {
+    if (prevAccessKey === undefined) {
+      delete process.env.SOCIO_ACCESS_KEY;
+    } else {
+      process.env.SOCIO_ACCESS_KEY = prevAccessKey;
+    }
+    server.close();
+  }
+});

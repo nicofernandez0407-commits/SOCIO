@@ -284,13 +284,11 @@ export const BUILTIN_OBJECT_ASSETS: ObjectAssetRecord[] = [
     name: 'Botella de cerveza',
     svgMarkup: `<svg viewBox="0 0 64 140" xmlns="http://www.w3.org/2000/svg">
   <rect x="25" y="4" width="14" height="7" rx="3" fill="#FF7900"/>
-  <path d="M26 11 L38 11 L40 42 C46 49 52 58 52 72 L52 128 C52 134 47 137 40 137 L24 137 C17 137 12 134 12 128 L12 72 C12 58 18 49 24 42 Z" fill="#2A5B2F"/>
-  <path d="M26 11 L38 11 L39 20 C35 23 29 23 25 20 Z" fill="#FFFFFF"/>
-  <circle cx="29" cy="14" r="3.5" fill="#FFFFFF"/>
-  <circle cx="35" cy="15" r="3" fill="#FFFFFF"/>
-  <rect x="14" y="76" width="36" height="34" rx="5" fill="#FF7900"/>
-  <rect x="19" y="84" width="26" height="6" rx="3" fill="#FFFFFF"/>
-  <rect x="23" y="95" width="18" height="4" rx="2" fill="#171717"/>
+  <path d="M26 11 L38 11 L40 42 C46 49 52 58 52 72 L52 128 C52 134 47 137 40 137 L24 137 C17 137 12 134 12 128 L12 72 C12 58 18 49 24 42 Z" fill="#FFFFFF"/>
+  <path d="M27 46 C22 52 19 59 19 67" fill="none" stroke="#000000" stroke-width="4" stroke-linecap="round"/>
+  <rect x="16" y="75" width="32" height="36" rx="5" fill="#000000"/>
+  <rect x="21" y="84" width="22" height="6" rx="3" fill="#FF7900"/>
+  <rect x="24" y="96" width="16" height="4" rx="2" fill="#FFFFFF"/>
 </svg>`,
     anchorX: 32,
     anchorY: 42,
@@ -310,8 +308,8 @@ export const BUILTIN_OBJECT_ASSETS: ObjectAssetRecord[] = [
     svgMarkup: `<svg viewBox="0 0 96 84" xmlns="http://www.w3.org/2000/svg">
   <path d="M68 28 C84 28 88 56 68 58" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
   <path d="M16 20 L70 20 L65 66 C64 74 58 78 49 78 L37 78 C28 78 22 74 21 66 Z" fill="#FFFFFF"/>
-  <ellipse cx="43" cy="20" rx="27" ry="6" fill="#3B2314"/>
-  <rect x="26" y="38" width="34" height="12" rx="4" fill="#FF7900"/>
+  <ellipse cx="43" cy="20" rx="25" ry="5.5" fill="#000000"/>
+  <rect x="26" y="42" width="34" height="6" rx="3" fill="#000000"/>
 </svg>`,
     anchorX: 74,
     anchorY: 44,
@@ -329,16 +327,16 @@ export const BUILTIN_OBJECT_ASSETS: ObjectAssetRecord[] = [
     slug: 'sunglasses',
     name: 'Gafas de sol',
     svgMarkup: `<svg viewBox="0 0 230 68" xmlns="http://www.w3.org/2000/svg">
-  <path d="M8 14 L222 14" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
-  <rect x="14" y="10" width="84" height="48" rx="14" fill="#121212" stroke="#FFFFFF" stroke-width="3.5"/>
-  <rect x="132" y="10" width="84" height="48" rx="14" fill="#121212" stroke="#FFFFFF" stroke-width="3.5"/>
+  <path d="M4 16 L226 16" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"/>
+  <rect x="14" y="10" width="84" height="48" rx="14" fill="#000000" stroke="#FFFFFF" stroke-width="6"/>
+  <rect x="132" y="10" width="84" height="48" rx="14" fill="#000000" stroke="#FFFFFF" stroke-width="6"/>
   <path d="M98 20 Q115 12 132 20" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"/>
-  <path d="M28 20 L48 20 L34 46 L22 46 Z" fill="#FFFFFF" opacity="0.22"/>
-  <path d="M146 20 L166 20 L152 46 L140 46 Z" fill="#FFFFFF" opacity="0.22"/>
+  <path d="M35 22 L27 38" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <path d="M153 22 L145 38" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
 </svg>`,
-    anchorX: 204,
-    anchorY: 22,
-    defaultScale: 1,
+    anchorX: 115,
+    anchorY: 34,
+    defaultScale: 1.2,
     gripStyle: 'glasses',
     origin: 'builtin',
     version: 1,
@@ -352,8 +350,10 @@ export const BUILTIN_OBJECT_ASSETS: ObjectAssetRecord[] = [
     slug: 'cigar',
     name: 'Cigarro digital',
     svgMarkup: `<svg viewBox="0 0 110 26" xmlns="http://www.w3.org/2000/svg">
-  <rect x="4" y="6" width="24" height="14" rx="4" fill="#D4883A"/>
-  <rect x="28" y="6" width="66" height="14" rx="2" fill="#F2F2F2"/>
+  <rect x="4" y="6" width="21" height="14" rx="4" fill="#FFFFFF"/>
+  <rect x="25" y="6" width="3" height="14" fill="#000000"/>
+  <rect x="28" y="6" width="64" height="14" rx="2" fill="#FFFFFF"/>
+  <rect x="92" y="6" width="2" height="14" fill="#000000"/>
   <rect x="94" y="6" width="12" height="14" rx="4" fill="#FF7900"/>
 </svg>`,
     anchorX: 30,

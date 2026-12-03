@@ -6,6 +6,7 @@ import type {
   MemoryScope,
   PendingMemoryItem,
 } from '../../../shared/types.ts';
+import { apiFetch } from '../../utils/apiClient.ts';
 import { SocioIcon } from '../icons/SocioIcons.tsx';
 
 interface MemoryDrawerProps {
@@ -65,7 +66,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
     }
     setSearching(true);
     try {
-      const res = await fetch('/api/memories/search', {
+      const res = await apiFetch('/api/memories/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -85,7 +86,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
     if (!newContent.trim()) return;
     setSaving(true);
     try {
-      await fetch('/api/memories', {
+      await apiFetch('/api/memories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -108,7 +109,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   };
 
   const handleResolvePending = async (pendingId: string, approve: boolean, scope?: MemoryScope) => {
-    await fetch(`/api/pending-memories/${pendingId}/resolve`, {
+    await apiFetch(`/api/pending-memories/${pendingId}/resolve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ approve, scope }),
@@ -118,14 +119,14 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
 
   const handleForget = async (id: string) => {
     const qs = activeMember ? `?memberId=${encodeURIComponent(activeMember.id)}` : '';
-    await fetch(`/api/memories/${id}${qs}`, { method: 'DELETE' });
+    await apiFetch(`/api/memories/${id}${qs}`, { method: 'DELETE' });
     setSearchResults((prev) => (prev ? prev.filter((m) => m.id !== id) : null));
     await onRefresh();
   };
 
   const handleSaveEdit = async (id: string) => {
     if (!editContent.trim()) return;
-    await fetch(`/api/memories/${id}`, {
+    await apiFetch(`/api/memories/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ memberId: activeMember?.id || null, content: editContent.trim() }),

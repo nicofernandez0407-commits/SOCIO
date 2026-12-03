@@ -627,15 +627,15 @@ export class CharacterEventsEngine {
       case 'drink_beer': {
         behaviorState = 'DRINKING';
         obj.slug = 'beer_bottle';
-        obj.visible = true;
+        obj.visible = t < 0.88;
         if (t < 0.16) {
           this.playCueOnce(run, 0, 'whoosh', soundOpts, outSounds);
           const u = applyEase(t / 0.16, 'overshoot');
-          obj.x = lerp(430, 326, u);
-          obj.y = lerp(340, 314, u);
+          obj.x = lerp(510, 326, u);
+          obj.y = lerp(346, 314, u);
           obj.rotationDeg = lerp(-8, -14, u);
-          obj.scale = 0.88;
-          obj.opacity = clamp(t / 0.1, 0, 1);
+          obj.scale = 0.9;
+          obj.opacity = 1;
           expressionOverride = 'normal';
         } else if (t < 0.72) {
           // Bring bottle to mouth and tilt for two sips
@@ -653,27 +653,28 @@ export class CharacterEventsEngine {
           if (t >= 0.25) this.playCueOnce(run, 1, 'pop', soundOpts, outSounds);
           if (t >= 0.34) this.playCueOnce(run, 2, 'sip', soundOpts, outSounds);
         } else if (t < 0.88) {
-          // Withdraw bottle & show satisfaction
+          // Withdraw bottle smoothly off right edge & show satisfaction
           const u = applyEase((t - 0.72) / 0.16, 'ease_in');
-          obj.x = lerp(316, 440, u);
-          obj.y = lerp(314, 344, u);
+          obj.x = lerp(322, 515, u);
+          obj.y = lerp(314, 348, u);
           obj.rotationDeg = lerp(-14, 10, u);
-          obj.scale = 0.86;
-          obj.opacity = 1 - u;
+          obj.scale = 0.88;
+          obj.opacity = 1;
           expressionOverride = 'riendo';
         } else {
           obj.visible = false;
+          obj.opacity = 0;
           expressionOverride = 'vacilon';
         }
 
-        if (t < 0.76) {
+        if (t < 0.88) {
           this.handEngine.setTargetPose({
             visible: true,
             x: obj.x + 18,
-            y: obj.y + 8,
+            y: Math.max(264, obj.y + 8),
             rotationDeg: obj.rotationDeg * 0.65 - 12,
             scale: 0.94,
-            opacity: obj.opacity,
+            opacity: 1,
             entryEdge: 'right',
             grip: 'bottle',
           });
@@ -686,45 +687,49 @@ export class CharacterEventsEngine {
       case 'toast': {
         behaviorState = 'DRINKING';
         obj.slug = 'beer_bottle';
-        obj.visible = true;
+        obj.visible = t < 0.88;
         if (t < 0.22) {
           this.playCueOnce(run, 0, 'whoosh', soundOpts, outSounds);
           const u = applyEase(t / 0.22, 'overshoot');
-          obj.x = lerp(420, 290, u);
-          obj.y = lerp(350, 255, u);
+          obj.x = lerp(510, 314, u);
+          obj.y = lerp(355, 294, u);
           obj.rotationDeg = lerp(12, -16, u);
-          obj.scale = lerp(0.8, 1.05, u);
+          obj.scale = lerp(0.84, 1.0, u);
           obj.opacity = 1;
           expressionOverride = 'riendo';
         } else if (t < 0.72) {
           const u = Math.sin(((t - 0.22) / 0.5) * Math.PI);
-          obj.x = 290 - u * 16;
-          obj.y = 255 - u * 24;
+          obj.x = 314 - u * 12;
+          obj.y = 294 - u * 18;
           obj.rotationDeg = -16 - u * 10;
-          obj.scale = 1.05 + u * 0.16;
+          obj.scale = 1.0 + u * 0.12;
           obj.opacity = 1;
           obj.effectKind = 'beer_bubbles';
           obj.effectProgress = t;
           expressionOverride = 'celebrando';
           if (t >= 0.42) this.playCueOnce(run, 1, 'clink', soundOpts, outSounds);
-        } else {
-          const u = applyEase((t - 0.72) / 0.28, 'ease_in');
-          obj.x = lerp(290, 445, u);
-          obj.y = lerp(255, 355, u);
+        } else if (t < 0.88) {
+          const u = applyEase((t - 0.72) / 0.16, 'ease_in');
+          obj.x = lerp(314, 515, u);
+          obj.y = lerp(294, 355, u);
           obj.rotationDeg = lerp(-16, 15, u);
           obj.scale = 0.92;
-          obj.opacity = 1 - u;
+          obj.opacity = 1;
+          expressionOverride = 'vacilon';
+        } else {
+          obj.visible = false;
+          obj.opacity = 0;
           expressionOverride = 'vacilon';
         }
 
-        if (t < 0.76) {
+        if (t < 0.88) {
           this.handEngine.setTargetPose({
             visible: true,
             x: obj.x + 18,
-            y: obj.y + 12,
+            y: Math.max(268, obj.y + 12),
             rotationDeg: obj.rotationDeg - 8,
-            scale: 0.98,
-            opacity: obj.opacity,
+            scale: 0.96,
+            opacity: 1,
             entryEdge: 'right',
             grip: 'toast',
           });
@@ -737,15 +742,15 @@ export class CharacterEventsEngine {
       case 'drink_coffee': {
         behaviorState = 'COFFEE';
         obj.slug = 'coffee_cup';
-        obj.visible = true;
+        obj.visible = t < 0.92;
         if (t < 0.2) {
           this.playCueOnce(run, 0, 'whoosh', soundOpts, outSounds);
           const u = applyEase(t / 0.2, 'overshoot');
-          obj.x = lerp(65, 166, u);
-          obj.y = lerp(345, 326, u);
+          obj.x = lerp(-45, 166, u);
+          obj.y = lerp(348, 326, u);
           obj.rotationDeg = lerp(-12, 4, u);
           obj.scale = 0.9;
-          obj.opacity = clamp(t / 0.12, 0, 1);
+          obj.opacity = 1;
           obj.effectKind = 'coffee_steam';
           obj.effectProgress = t * 2;
           expressionOverride = 'pensando';
@@ -773,24 +778,28 @@ export class CharacterEventsEngine {
           mouthSquishOverride = sip * 0.36;
           expressionOverride = sip > 0.3 ? 'empatico' : 'normal';
           if (t >= 0.5) this.playCueOnce(run, 1, 'sip', soundOpts, outSounds);
-        } else {
-          const u = applyEase((t - 0.74) / 0.26, 'ease_in');
-          obj.x = lerp(178, 52, u);
+        } else if (t < 0.92) {
+          const u = applyEase((t - 0.74) / 0.18, 'ease_in');
+          obj.x = lerp(178, -50, u);
           obj.y = lerp(324, 360, u);
           obj.rotationDeg = lerp(6, -15, u);
           obj.scale = 0.88;
-          obj.opacity = 1 - u;
+          obj.opacity = 1;
+          expressionOverride = 'vacilon';
+        } else {
+          obj.visible = false;
+          obj.opacity = 0;
           expressionOverride = 'vacilon';
         }
 
-        if (t < 0.78) {
+        if (t < 0.88) {
           this.handEngine.setTargetPose({
             visible: true,
             x: obj.x - 24,
-            y: obj.y + 8,
+            y: Math.max(264, obj.y + 8),
             rotationDeg: obj.rotationDeg + 14,
             scale: 0.92,
-            opacity: obj.opacity,
+            opacity: 1,
             mirror: true,
             entryEdge: 'left',
             grip: 'cup',
@@ -804,67 +813,71 @@ export class CharacterEventsEngine {
       case 'wear_glasses': {
         behaviorState = 'TEASING';
         obj.slug = 'sunglasses';
-        obj.visible = true;
+        obj.visible = t < 0.96;
         if (t < 0.24) {
           this.playCueOnce(run, 0, 'whoosh', soundOpts, outSounds);
           const u = applyEase(t / 0.24, 'overshoot');
           obj.x = 233;
-          obj.y = lerp(-20, 186, u);
+          obj.y = lerp(-56, 186, u);
           obj.rotationDeg = lerp(-8, 0, u);
-          obj.scale = 1.02;
-          obj.opacity = clamp(t / 0.1, 0, 1);
-          expressionOverride = 'vacilon';
+          obj.scale = 1.0;
+          obj.opacity = 1;
+          expressionOverride = 'chulo';
           this.handEngine.setTargetPose({
             visible: true,
-            x: 342,
+            x: 368,
             y: obj.y + 4,
-            rotationDeg: -22,
-            scale: 0.92,
+            rotationDeg: -20,
+            scale: 0.88,
             opacity: 1,
-            entryEdge: 'top',
+            entryEdge: 'right',
             grip: 'glasses',
           });
         } else if (t < 0.76) {
           obj.x = 233;
           obj.y = 186 + Math.sin(t * 14) * 1.5;
           obj.rotationDeg = -2;
-          obj.scale = 1.02;
+          obj.scale = 1.0;
           obj.opacity = 1;
-          expressionOverride = 'vacilon';
+          expressionOverride = 'chulo';
           gazeOverride = 'right';
           if (t >= 0.25) this.playCueOnce(run, 1, 'glasses_snap', soundOpts, outSounds);
-          if (t < 0.42) {
+          if (t < 0.36) {
             this.handEngine.setTargetPose({
               visible: true,
-              x: 346,
+              x: 372,
               y: 192,
-              rotationDeg: -16,
-              scale: 0.9,
+              rotationDeg: -14,
+              scale: 0.86,
               opacity: 1,
-              entryEdge: 'top',
+              entryEdge: 'right',
               grip: 'glasses',
             });
           } else {
             this.handEngine.withdrawImmediately();
           }
-        } else {
-          const u = applyEase((t - 0.76) / 0.24, 'ease_in');
+        } else if (t < 0.96) {
+          const u = applyEase((t - 0.76) / 0.2, 'ease_in');
           obj.x = 233;
-          obj.y = lerp(186, -32, u);
+          obj.y = lerp(186, -64, u);
           obj.rotationDeg = lerp(-2, 12, u);
           obj.scale = 1.0;
-          obj.opacity = 1 - u;
-          expressionOverride = 'guinando';
+          obj.opacity = 1;
+          expressionOverride = 'chulo';
           this.handEngine.setTargetPose({
             visible: true,
-            x: 342,
+            x: 368,
             y: obj.y + 4,
             rotationDeg: -18,
-            scale: 0.9,
-            opacity: 1 - u,
-            entryEdge: 'top',
+            scale: 0.86,
+            opacity: 1,
+            entryEdge: 'right',
             grip: 'glasses',
           });
+        } else {
+          obj.visible = false;
+          obj.opacity = 0;
+          this.handEngine.withdrawImmediately();
         }
         break;
       }
@@ -878,10 +891,10 @@ export class CharacterEventsEngine {
         if (t < 0.82) {
           this.handEngine.setTargetPose({
             visible: true,
-            x: 374 + Math.sin(t * Math.PI * 6) * 12,
-            y: 256,
+            x: 392 + Math.sin(t * Math.PI * 6) * 8,
+            y: 286,
             rotationDeg: -12 + waveOsc,
-            scale: 1.02,
+            scale: 0.98,
             opacity: 1,
             entryEdge: 'right',
             grip: 'wave',
@@ -898,7 +911,7 @@ export class CharacterEventsEngine {
         behaviorState = isSlow ? 'TEASING' : 'CELEBRATING';
         expressionOverride = isSlow ? 'juicio' : 'riendo';
         const beats = isSlow ? 3 : 6;
-        const beatWave = Math.abs(Math.sin(t * Math.PI * beats));
+        const clapPhase = Math.abs(Math.sin(t * Math.PI * beats));
         if (t >= 0.15) this.playCueOnce(run, 0, 'clap', soundOpts, outSounds);
         if (!isSlow && t >= 0.45) this.playCueOnce(run, 1, 'clap', soundOpts, outSounds);
         if (isSlow && t >= 0.55) this.playCueOnce(run, 2, 'clap', soundOpts, outSounds);
@@ -906,14 +919,15 @@ export class CharacterEventsEngine {
         if (t < 0.85) {
           this.handEngine.setTargetPose({
             visible: true,
-            x: 312 - beatWave * 36,
-            y: 358 - beatWave * 16,
-            rotationDeg: -22 + beatWave * 18,
-            scale: 0.96 + beatWave * 0.12,
+            x: 250 + (1 - clapPhase) * 46,
+            y: 402,
+            rotationDeg: -16 + clapPhase * 12,
+            scale: 0.92 + clapPhase * 0.06,
             opacity: 1,
+            twin: true,
             entryEdge: 'bottom',
             grip: 'clap',
-            fingerCurlBias: beatWave * 0.15,
+            fingerCurlBias: clapPhase * 0.12,
           });
         } else {
           this.handEngine.withdrawImmediately();
@@ -930,10 +944,10 @@ export class CharacterEventsEngine {
         if (t < 0.82) {
           this.handEngine.setTargetPose({
             visible: true,
-            x: 118,
-            y: 278 + rub,
+            x: 104,
+            y: 284 + rub,
             rotationDeg: 28 + rub * 0.8,
-            scale: 0.92,
+            scale: 0.9,
             opacity: 1,
             mirror: true,
             entryEdge: 'left',
@@ -950,14 +964,14 @@ export class CharacterEventsEngine {
         behaviorState = 'IDLE_ANIMATION';
         if (t >= 0.2) this.playCueOnce(run, 0, 'yawn_sigh', soundOpts, outSounds);
         if (t < 0.25) {
-          expressionOverride = 'durmiendo';
-          mouthSquishOverride = lerp(0, 0.88, t / 0.25);
+          expressionOverride = 'bostezando';
+          mouthSquishOverride = lerp(0, 0.95, t / 0.25);
         } else if (t < 0.72) {
-          expressionOverride = 'durmiendo';
-          mouthSquishOverride = 0.88 + Math.sin(t * 16) * 0.05;
+          expressionOverride = 'bostezando';
+          mouthSquishOverride = 0.95;
         } else {
           expressionOverride = 'normal';
-          mouthSquishOverride = lerp(0.88, 0, (t - 0.72) / 0.28);
+          mouthSquishOverride = lerp(0.95, 0, (t - 0.72) / 0.28);
         }
         break;
       }
@@ -966,7 +980,7 @@ export class CharacterEventsEngine {
         behaviorState = 'SURPRISED';
         if (t < 0.36) {
           // Anticipation squeeze before sneeze
-          expressionOverride = 'enfadado';
+          expressionOverride = 'apretado';
           mouthSquishOverride = 0.05;
         } else if (t < 0.72) {
           this.playCueOnce(run, 0, 'sneeze', soundOpts, outSounds);
@@ -979,7 +993,7 @@ export class CharacterEventsEngine {
           obj.x = 233 + burst * 45;
           obj.y = 326 + burst * 16;
           obj.scale = 0.45 + burst * 0.45;
-          obj.opacity = burst * 0.9;
+          obj.opacity = burst;
           obj.effectKind = 'sneeze_cloud';
           obj.effectProgress = (t - 0.36) / 0.36;
         } else {
@@ -1005,16 +1019,16 @@ export class CharacterEventsEngine {
         if (t < 0.85) {
           obj.visible = true;
           obj.slug = 'reaction_cloud';
-          obj.x = 296;
-          obj.y = 268 - Math.sin(t * Math.PI * 2) * 10;
-          obj.scale = 0.38 + Math.sin(t * Math.PI * 3) * 0.14;
-          obj.opacity = 0.75;
+          obj.x = 370;
+          obj.y = 132;
+          obj.scale = 1.0;
+          obj.opacity = 1;
           obj.effectKind = 'sleep_bubble';
           obj.effectProgress = (t * 2) % 1;
         } else {
-          // Subtle wake startle
-          expressionOverride = 'sorprendido';
-          faceShakeY = -5;
+          // Subtle wake startle / stretch
+          expressionOverride = 'bostezando';
+          mouthSquishOverride = 0.55;
         }
         break;
       }
@@ -1048,13 +1062,13 @@ export class CharacterEventsEngine {
         obj.effectProgress = t;
         if (t >= 0.08) this.playCueOnce(run, 0, 'chime_celebrate', soundOpts, outSounds);
         if (t >= 0.3) this.playCueOnce(run, 1, 'pop', soundOpts, outSounds);
-        if (t < 0.75) {
+        if (t < 0.78) {
           this.handEngine.setTargetPose({
             visible: true,
-            x: 376,
-            y: 266 - Math.sin(t * Math.PI * 5) * 18,
+            x: 394,
+            y: 292 - Math.sin(t * Math.PI * 5) * 16,
             rotationDeg: -14 + Math.sin(t * Math.PI * 5) * 14,
-            scale: 0.96,
+            scale: 0.94,
             opacity: 1,
             entryEdge: 'right',
             grip: 'wave',
@@ -1087,8 +1101,8 @@ export class CharacterEventsEngine {
 
       case 'hangover':
         behaviorState = 'IDLE_ANIMATION';
-        expressionOverride = 'durmiendo';
-        mouthSquishOverride = 0.12;
+        expressionOverride = 'cansado';
+        mouthSquishOverride = 0.08;
         if (t >= 0.25) this.playCueOnce(run, 0, 'yawn_sigh', soundOpts, outSounds);
         break;
 

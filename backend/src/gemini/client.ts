@@ -161,7 +161,7 @@ export const SOCIO_TOOLS: FunctionDeclaration[] = [
         expression: {
           type: Type.STRING,
           description:
-            'normal | vacilon | juicio | riendo | sorprendido | durmiendo | pensando | enfadado | empatico | escuchando',
+            'normal | vacilon | juicio | riendo | sorprendido | durmiendo | pensando | enfadado | empatico | escuchando | guinando | celebrando | desconfiado | aburrido | cansado | triste | error | desconectado',
         },
         endReaction: {
           type: Type.STRING,
@@ -519,6 +519,7 @@ export async function generateSocioTextTurn(params: {
   userText: string;
   register?: VoiceRegister;
   origin?: 'voice' | 'text';
+  deadlineMs?: number;
   aiClient?: Pick<GoogleGenAI, 'models'>;
   sleepFn?: (ms: number) => Promise<void>;
 }) {
@@ -590,6 +591,8 @@ export async function generateSocioTextTurn(params: {
     maxAttemptsPerModel: 2,
     baseDelayMs: 360,
     maxTotalTimeMs: 14_000,
+    attemptTimeoutMs: 9_500,
+    deadlineMs: params.deadlineMs,
     sleepFn: params.sleepFn,
     fn: (model) =>
       ai.models.generateContent({
@@ -636,6 +639,8 @@ export async function generateSocioTextTurn(params: {
       maxAttemptsPerModel: 2,
       baseDelayMs: 360,
       maxTotalTimeMs: 12_000,
+      attemptTimeoutMs: 8_500,
+      deadlineMs: params.deadlineMs,
       sleepFn: params.sleepFn,
       fn: (model) =>
         ai.models.generateContent({
@@ -745,6 +750,7 @@ export async function generateSocioTextTurn(params: {
 export async function transcribeUserVoice(params: {
   audioBase64: string;
   mimeType: string;
+  deadlineMs?: number;
   aiClient?: Pick<GoogleGenAI, 'models'>;
   sleepFn?: (ms: number) => Promise<void>;
 }): Promise<string> {
@@ -754,6 +760,8 @@ export async function transcribeUserVoice(params: {
     maxAttemptsPerModel: 1,
     baseDelayMs: 320,
     maxTotalTimeMs: 11_000,
+    attemptTimeoutMs: 8_500,
+    deadlineMs: params.deadlineMs,
     sleepFn: params.sleepFn,
     fn: (model) =>
       ai.models.generateContent({
@@ -794,6 +802,7 @@ export async function generateSocioVoiceTurn(params: {
   audioBase64: string;
   mimeType: string;
   register?: VoiceRegister;
+  deadlineMs?: number;
   aiClient?: Pick<GoogleGenAI, 'models'>;
   sleepFn?: (ms: number) => Promise<void>;
 }) {
@@ -801,6 +810,7 @@ export async function generateSocioVoiceTurn(params: {
   const transcript = await transcribeUserVoice({
     audioBase64: params.audioBase64,
     mimeType: params.mimeType,
+    deadlineMs: params.deadlineMs,
     aiClient: params.aiClient,
     sleepFn: params.sleepFn,
   });
@@ -821,6 +831,7 @@ export async function generateSocioVoiceTurn(params: {
     userText: transcript,
     register: params.register,
     origin: 'voice',
+    deadlineMs: params.deadlineMs,
     aiClient: params.aiClient,
     sleepFn: params.sleepFn,
   });
@@ -838,6 +849,7 @@ export async function synthesizeSocioSpeech(params: {
   model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts';
   voiceName: GeminiVoiceName;
   register?: VoiceRegister;
+  deadlineMs?: number;
   aiBetaClient?: Pick<GoogleGenAI, 'models'>;
   aiAlphaClient?: Pick<GoogleGenAI, 'models'>;
   sleepFn?: (ms: number) => Promise<void>;
@@ -954,6 +966,8 @@ export async function synthesizeSocioSpeech(params: {
     maxAttemptsPerModel: 2,
     baseDelayMs: 320,
     maxTotalTimeMs: 9_000,
+    attemptTimeoutMs: 6_500,
+    deadlineMs: params.deadlineMs,
     sleepFn: params.sleepFn,
     fn: (targetModel) => synthesizeOnSingleModel(targetModel),
   });

@@ -26,22 +26,27 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
   const parsed = parseValidatedSvgViewBox(asset.svgMarkup);
   if (!parsed) return null;
 
-  const scale = objectState.scale * asset.defaultScale;
+  const presence = Math.max(0, Math.min(1, objectState.opacity));
+  const presenceScale = 0.55 + 0.45 * presence;
+  const scale = objectState.scale * asset.defaultScale * presenceScale;
   const transform = `translate(${objectState.x.toFixed(1)} ${objectState.y.toFixed(1)}) rotate(${objectState.rotationDeg.toFixed(1)}) scale(${scale.toFixed(3)}) translate(${(-asset.anchorX).toFixed(1)} ${(-asset.anchorY).toFixed(1)})`;
 
   const p = objectState.effectProgress;
+  const skipBaseSvg = objectState.effectKind === 'sleep_bubble';
 
   return (
-    <g opacity={objectState.opacity.toFixed(3)} pointerEvents="none">
-      <g transform={transform}>
-        <svg
-          width={parsed.width}
-          height={parsed.height}
-          viewBox={parsed.viewBox}
-          overflow="visible"
-          dangerouslySetInnerHTML={{ __html: parsed.innerBody }}
-        />
-      </g>
+    <g opacity={presence > 0.01 ? 1 : 0} pointerEvents="none">
+      {!skipBaseSvg && (
+        <g transform={transform}>
+          <svg
+            width={parsed.width}
+            height={parsed.height}
+            viewBox={parsed.viewBox}
+            overflow="visible"
+            dangerouslySetInnerHTML={{ __html: parsed.innerBody }}
+          />
+        </g>
+      )}
 
       {/* Lightweight pooled particle cues */}
       {objectState.effectKind === 'beer_bubbles' && (
@@ -50,13 +55,14 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
             const phase = (p + i * 0.33) % 1;
             const bx = objectState.x + (i - 1) * 7 + Math.sin(phase * 6.28) * 3;
             const by = objectState.y - 42 - phase * 26;
+            const radius = Math.max(0, (3.4 * (1 - phase)) * presenceScale);
+            if (radius < 0.3) return null;
             return (
               <circle
                 key={i}
                 cx={bx.toFixed(1)}
                 cy={by.toFixed(1)}
-                r={(3.4 - phase * 1.8).toFixed(1)}
-                opacity={(1 - phase).toFixed(2)}
+                r={radius.toFixed(1)}
               />
             );
           })}
@@ -73,7 +79,7 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
               <path
                 key={i}
                 d={`M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${(sx + 5).toFixed(1)} ${(sy - 8).toFixed(1)} ${(sx - 2).toFixed(1)} ${(sy - 16).toFixed(1)}`}
-                opacity={((1 - phase) * 0.7).toFixed(2)}
+                opacity={((1 - phase) * 0.72 * presence).toFixed(2)}
               />
             );
           })}
@@ -81,17 +87,18 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
       )}
 
       {objectState.effectKind === 'sleep_bubble' && (
-        <g fill="none" stroke="#FFFFFF" strokeWidth="2.8" opacity="0.8">
+        <g fill="none" stroke="#FFFFFF" strokeWidth="3.2" opacity="1">
           <circle
             cx={(objectState.x + 2).toFixed(1)}
-            cy={(objectState.y - 24).toFixed(1)}
-            r={(8 + Math.sin(p * Math.PI) * 7).toFixed(1)}
+            cy={(objectState.y - 12).toFixed(1)}
+            r={((9 + Math.sin(p * Math.PI) * 6) * presenceScale).toFixed(1)}
           />
           <circle
-            cx={(objectState.x - 10).toFixed(1)}
-            cy={(objectState.y - 8).toFixed(1)}
-            r="4"
+            cx={(objectState.x - 12).toFixed(1)}
+            cy={(objectState.y + 4).toFixed(1)}
+            r={(3.8 * presenceScale).toFixed(1)}
             fill="#FFFFFF"
+            stroke="none"
           />
         </g>
       )}
@@ -103,14 +110,15 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
             const dist = 40 + p * 95;
             const cx = 233 + Math.cos(angle) * dist;
             const cy = 200 + Math.sin(angle) * dist * 0.75 - p * 20;
+            const radius = Math.max(0, (4.8 * (1 - p * 0.85)) * presenceScale);
+            if (radius < 0.4) return null;
             return (
               <circle
                 key={i}
                 cx={cx.toFixed(1)}
                 cy={cy.toFixed(1)}
-                r={(4.5 - p * 1.8).toFixed(1)}
+                r={radius.toFixed(1)}
                 fill={i % 2 === 0 ? '#FF7900' : '#FFFFFF'}
-                opacity={(1 - p).toFixed(2)}
               />
             );
           })}

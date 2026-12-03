@@ -5,7 +5,12 @@ import type { Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { sharedCommandEngine } from '../../../shared/commandToAction.ts';
 import type { DigitalProp, MemoryScope, SocioExpression, VoiceRegister } from '../../../shared/types.ts';
-import { verifyWaveshareSecret } from '../api/auth.ts';
+import {
+  extractWsAccessKeyFromProtocols,
+  isSocioAccessKeyConfigured,
+  verifySocioAccessKey,
+  verifyWaveshareSecret,
+} from '../api/auth.ts';
 import {
   type DispatchedCharacterAction,
   getGeminiClient,
@@ -71,7 +76,17 @@ export function buildProactivePromptCue(params: {
 }
 
 export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatabase) {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    handleProtocols: (protocols) => {
+      for (const proto of protocols) {
+        if (proto.startsWith('socio-key.')) {
+          return proto;
+        }
+      }
+      return false;
+    },
+  });
   const activeSocketsByDevice = new Map<string, WebSocket>();
 
   httpServer.on('upgrade', (request, socket, head) => {
@@ -81,6 +96,24 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
         // Leave non-/ws/live upgrades (e.g. Vite HMR) untouched
         return;
       }
+
+      // Authenticate optional SOCIO_ACCESS_KEY BEFORE upgrading or superseding any deviceId session
+      if (isSocioAccessKeyConfigured()) {
+        const headerKey =
+          typeof request.headers['x-socio-access-key'] === 'string'
+            ? request.headers['x-socio-access-key']
+            : null;
+        const { key: protoKey } = extractWsAccessKeyFromProtocols(
+          request.headers['sec-websocket-protocol']
+        );
+        const keyCheck = verifySocioAccessKey(headerKey ?? protoKey);
+        if (!keyCheck.ok) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+      }
+
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });
@@ -97,6 +130,32 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
     const memberId = url.searchParams.get('memberId') || null;
     const scope: MemoryScope = url.searchParams.get('scope') === 'private' && memberId ? 'private' : 'collective';
 
+    // Strict fail-closed authentication BEFORE superseding any existing active session for deviceId
+    if (isSocioAccessKeyConfigured()) {
+      const headerKey =
+        typeof req.headers['x-socio-access-key'] === 'string'
+          ? req.headers['x-socio-access-key']
+          : null;
+      const { key: protoKey } = extractWsAccessKeyFromProtocols(
+        req.headers['sec-websocket-protocol']
+      );
+      const keyCheck = verifySocioAccessKey(headerKey ?? protoKey);
+      if (!keyCheck.ok) {
+        clientWs.send(JSON.stringify({ type: 'error', message: keyCheck.reason || 'Acceso no autorizado.' }));
+        clientWs.close(1008, 'Unauthorized');
+        return;
+      }
+    }
+
+    if (deviceKind === 'waveshare_esp32s3') {
+      const authRes = verifyWaveshareSecret(req.headers['x-socio-device-secret']);
+      if (!authRes.ok) {
+        clientWs.send(JSON.stringify({ type: 'error', message: authRes.reason || 'Dispositivo no autorizado.' }));
+        clientWs.close(1008, 'Unauthorized device');
+        return;
+      }
+    }
+
     // Close any superseded open WebSocket for the same deviceId so two Gemini Live sessions never double-speak
     const previousWs = activeSocketsByDevice.get(deviceId);
     if (previousWs && previousWs !== clientWs && previousWs.readyState <= WebSocket.OPEN) {
@@ -107,19 +166,6 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
       }
     }
     activeSocketsByDevice.set(deviceId, clientWs);
-
-    // Strict fail-closed shared secret check for physical ESP32-S3 devices
-    if (deviceKind === 'waveshare_esp32s3') {
-      const authRes = verifyWaveshareSecret(req.headers['x-socio-device-secret']);
-      if (!authRes.ok) {
-        if (activeSocketsByDevice.get(deviceId) === clientWs) {
-          activeSocketsByDevice.delete(deviceId);
-        }
-        clientWs.send(JSON.stringify({ type: 'error', message: authRes.reason || 'Dispositivo no autorizado.' }));
-        clientWs.close(1008, 'Unauthorized device');
-        return;
-      }
-    }
 
     db.registerDevice({ id: deviceId, name: deviceName, kind: deviceKind });
     db.claimAudioOutputDevice(deviceId);

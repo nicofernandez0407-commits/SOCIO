@@ -17,6 +17,7 @@ export interface HandPoseState {
   scale: number;
   opacity: number;
   mirror: boolean;      // true mirrors horizontally for left-side gestures
+  twin: boolean;        // true renders a second mirrored hand across x = 233 (clapping)
   entryEdge: HandEdge;
   grip: HandGripStyle;
   thumb: FingerArticulation;
@@ -27,7 +28,7 @@ export interface HandPoseState {
   palmRadiusY: number;
 }
 
-export const HAND_OFF_WHITE = '#F2EFE9';
+export const HAND_OFF_WHITE = '#FFFFFF';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -35,6 +36,10 @@ function clamp(v: number, min: number, max: number): number {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+function isOffScreen(x: number, y: number): boolean {
+  return x <= -36 || x >= 502 || y <= -36 || y >= 502;
 }
 
 function defaultFinger(
@@ -185,23 +190,25 @@ export function edgeEntryOrigin(edge: HandEdge): { x: number; y: number } {
 
 /**
  * HandAnimator / HandEngine:
- * Smoothly interpolates palm position, entry/exit cartoon overshoot, mirror,
- * and independent articulation of 3 fingers + 1 thumb adapted to any held object.
+ * Smoothly interpolates palm position, entry/exit cartoon slide (strictly 0 or 1 opacity),
+ * mirror/twin clapping mode, and independent articulation of 3 fingers + 1 thumb.
  */
 export class HandEngine {
   private current: HandPoseState;
   private target: HandPoseState;
+  private withdrawing = false;
 
   constructor() {
     const baseGrip = getGripArticulation('none');
     const hiddenPose: HandPoseState = {
       visible: false,
-      x: 520,
-      y: 320,
+      x: 521,
+      y: 310,
       rotationDeg: 0,
       scale: 0.72,
       opacity: 0,
       mirror: false,
+      twin: false,
       entryEdge: 'right',
       grip: 'none',
       ...baseGrip,
@@ -222,6 +229,7 @@ export class HandEngine {
     scale?: number;
     opacity?: number;
     mirror?: boolean;
+    twin?: boolean;
     entryEdge?: HandEdge;
     grip?: HandGripStyle;
     fingerCurlBias?: number; // -0.25..0.25 dynamic gesture modulation
@@ -229,22 +237,28 @@ export class HandEngine {
     const grip = params.grip ?? 'none';
     const art = getGripArticulation(grip);
     const bias = params.fingerCurlBias ?? 0;
+    const edge = params.entryEdge ?? (params.mirror ? 'left' : 'right');
 
-    if (params.visible && !this.current.visible && this.current.opacity < 0.05) {
-      const origin = edgeEntryOrigin(params.entryEdge ?? (params.mirror ? 'left' : 'right'));
+    if (params.visible && !this.current.visible) {
+      const origin = edgeEntryOrigin(edge);
       this.current.x = origin.x;
       this.current.y = origin.y;
-      this.current.scale = (params.scale ?? 0.92) * 0.75;
+      this.current.scale = params.scale ?? 0.92;
+      this.current.opacity = 1;
+      this.current.visible = true;
     }
 
+    this.withdrawing = !params.visible && this.current.visible;
+
     this.target.visible = params.visible;
-    this.target.x = params.x;
-    this.target.y = params.y;
+    this.target.x = params.visible ? params.x : edgeEntryOrigin(edge).x;
+    this.target.y = params.visible ? params.y : edgeEntryOrigin(edge).y;
     this.target.rotationDeg = params.rotationDeg ?? 0;
     this.target.scale = params.scale ?? 0.92;
-    this.target.opacity = params.visible ? clamp(params.opacity ?? 1, 0, 1) : 0;
+    this.target.opacity = params.visible ? 1 : 0;
     this.target.mirror = Boolean(params.mirror);
-    this.target.entryEdge = params.entryEdge ?? (params.mirror ? 'left' : 'right');
+    this.target.twin = Boolean(params.twin);
+    this.target.entryEdge = edge;
     this.target.grip = grip;
 
     this.target.palmRadiusX = art.palmRadiusX;
@@ -261,22 +275,29 @@ export class HandEngine {
     this.target.opacity = 0;
     this.target.x = origin.x;
     this.target.y = origin.y;
-    this.target.scale = 0.65;
+    this.withdrawing = this.current.visible;
   }
 
   public abortImmediately(): void {
-    this.withdrawImmediately();
+    const origin = edgeEntryOrigin(this.current.entryEdge);
+    this.withdrawing = false;
+    this.target.visible = false;
+    this.target.opacity = 0;
+    this.target.twin = false;
+    this.target.x = origin.x;
+    this.target.y = origin.y;
     this.current.visible = false;
     this.current.opacity = 0;
-    this.current.scale = 0.65;
+    this.current.twin = false;
+    this.current.x = origin.x;
+    this.current.y = origin.y;
   }
 
   public step(dt: number): HandPoseState {
     const alpha = 1 - Math.exp(-16 * Math.max(0.001, dt));
-    const fastAlpha = 1 - Math.exp(-22 * Math.max(0.001, dt));
 
-    this.current.visible = this.target.visible || this.current.opacity > 0.02;
     this.current.mirror = this.target.mirror;
+    this.current.twin = this.target.twin;
     this.current.entryEdge = this.target.entryEdge;
     this.current.grip = this.target.grip;
 
@@ -284,10 +305,26 @@ export class HandEngine {
     this.current.y = lerp(this.current.y, this.target.y, alpha);
     this.current.rotationDeg = lerp(this.current.rotationDeg, this.target.rotationDeg, alpha);
     this.current.scale = lerp(this.current.scale, this.target.scale, alpha);
-    this.current.opacity = lerp(this.current.opacity, this.target.opacity, fastAlpha);
-    if (!this.target.visible && this.current.opacity < 0.02) {
-      this.current.opacity = 0;
+
+    if (this.target.visible) {
+      this.withdrawing = false;
+      this.current.visible = true;
+      this.current.opacity = 1;
+    } else if (this.withdrawing) {
+      // Slide off-screen at full opacity = 1, then hide cleanly once outside the canvas
+      const distToTarget = Math.hypot(this.target.x - this.current.x, this.target.y - this.current.y);
+      if (isOffScreen(this.current.x, this.current.y) || distToTarget < 6) {
+        this.withdrawing = false;
+        this.current.visible = false;
+        this.current.opacity = 0;
+        this.current.twin = false;
+      } else {
+        this.current.visible = true;
+        this.current.opacity = 1;
+      }
+    } else {
       this.current.visible = false;
+      this.current.opacity = 0;
     }
 
     this.current.palmRadiusX = lerp(this.current.palmRadiusX, this.target.palmRadiusX, alpha);

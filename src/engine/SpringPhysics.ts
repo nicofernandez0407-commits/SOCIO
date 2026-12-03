@@ -17,6 +17,8 @@ export interface EyeSpringBank {
   offsetY: number;
   arcBlend: number;
   closedLine: number;
+  lidSlant: number;
+  lidClose: number;
 }
 
 export interface MouthSpringBank {
@@ -56,6 +58,8 @@ function zeroEyeBank(): EyeSpringBank {
     offsetY: 0,
     arcBlend: 0,
     closedLine: 0,
+    lidSlant: 0,
+    lidClose: 0,
   };
 }
 
@@ -79,8 +83,16 @@ export function createFaceSpringState(initial: {
 }): FaceSpringState {
   return {
     pose: {
-      leftEye: { ...initial.leftEye },
-      rightEye: { ...initial.rightEye },
+      leftEye: {
+        ...initial.leftEye,
+        lidSlant: initial.leftEye.lidSlant ?? 0,
+        lidClose: initial.leftEye.lidClose ?? 0,
+      },
+      rightEye: {
+        ...initial.rightEye,
+        lidSlant: initial.rightEye.lidSlant ?? 0,
+        lidClose: initial.rightEye.lidClose ?? 0,
+      },
       mouth: { ...initial.mouth },
     },
     vel: {
@@ -92,8 +104,9 @@ export function createFaceSpringState(initial: {
 }
 
 /**
- * Second-order underdamped spring-damper integrator with sub-stepping for stability
- * across variable frame rates and embedded refresh rates (10fps - 120fps).
+ * Second-order spring-damper integrator with stiffness-aware sub-stepping
+ * so high-stiffness springs (e.g. lidClose k=2500, vocal mouth k=1150) stay
+ * unconditionally stable across 10fps - 120fps refresh rates.
  */
 export function stepSpringScalar(
   current: number,
@@ -103,7 +116,9 @@ export function stepSpringScalar(
   damping: number,
   dt: number
 ): [number, number] {
-  const steps = dt > 0.022 ? 2 : 1;
+  const omega = Math.sqrt(Math.max(1, stiffness));
+  const maxSafeStep = Math.min(0.011, 0.28 / omega);
+  const steps = Math.max(1, Math.min(16, Math.ceil(dt / maxSafeStep)));
   const subDt = dt / steps;
   let val = current;
   let vel = velocity;
@@ -129,8 +144,6 @@ function stepEyeMut(
   reducedMotion: boolean,
   responsive: boolean
 ): void {
-  // Slightly underdamped (zeta ~ 0.74-0.80) for organic inertia & subtle bounce;
-  // critically damped (zeta ~ 1.05) when reducedMotion is enabled.
   const kMorph = responsive ? 260 : 185;
   const dMorph = reducedMotion ? 2 * Math.sqrt(kMorph) * 1.08 : responsive ? 25.5 : 20.5;
 
@@ -139,6 +152,10 @@ function stepEyeMut(
 
   const kPos = 220;
   const dPos = reducedMotion ? 2 * Math.sqrt(kPos) * 1.08 : 22.8;
+
+  // Eyelids: crisp critically damped spring (k=2500, d=2*sqrt(k))
+  const kLid = 2500;
+  const dLid = 2 * Math.sqrt(kLid);
 
   let nextVal: number;
   let nextVel: number;
@@ -162,7 +179,7 @@ function stepEyeMut(
     dSquish,
     dt
   );
-  curr.scaleX = Math.max(0.75, nextVal); vel.scaleX = nextVel;
+  curr.scaleX = Math.max(0.28, nextVal); vel.scaleX = nextVel;
 
   [nextVal, nextVel] = stepSpringScalar(curr.topPinch, vel.topPinch, target.topPinch, kMorph, dMorph, dt);
   curr.topPinch = nextVal; vel.topPinch = nextVel;
@@ -184,6 +201,26 @@ function stepEyeMut(
 
   [nextVal, nextVel] = stepSpringScalar(curr.closedLine, vel.closedLine, target.closedLine, kMorph, dMorph, dt);
   curr.closedLine = Math.max(0, Math.min(1, nextVal)); vel.closedLine = nextVel;
+
+  [nextVal, nextVel] = stepSpringScalar(
+    curr.lidSlant ?? 0,
+    vel.lidSlant,
+    target.lidSlant ?? 0,
+    kMorph,
+    dMorph,
+    dt
+  );
+  curr.lidSlant = Math.max(-1, Math.min(1, nextVal)); vel.lidSlant = nextVel;
+
+  [nextVal, nextVel] = stepSpringScalar(
+    curr.lidClose ?? 0,
+    vel.lidClose,
+    target.lidClose ?? 0,
+    kLid,
+    dLid,
+    dt
+  );
+  curr.lidClose = Math.max(0, Math.min(1, nextVal)); vel.lidClose = nextVel;
 }
 
 function stepMouthMut(
@@ -194,8 +231,13 @@ function stepMouthMut(
   reducedMotion: boolean,
   isVocalActive: boolean
 ): void {
-  const kOpen = isVocalActive ? 420 : 230;
-  const dOpen = reducedMotion ? 2 * Math.sqrt(kOpen) * 1.08 : isVocalActive ? 32.5 : 22.0;
+  // Crisp vocal lip-sync spring: k = 1150, zeta = 0.72
+  const kOpen = isVocalActive ? 1150 : 230;
+  const dOpen = reducedMotion
+    ? 2 * Math.sqrt(kOpen) * 1.08
+    : isVocalActive
+      ? 2 * 0.72 * Math.sqrt(1150)
+      : 22.0;
 
   const kShape = 210;
   const dShape = reducedMotion ? 2 * Math.sqrt(kShape) * 1.08 : 21.5;

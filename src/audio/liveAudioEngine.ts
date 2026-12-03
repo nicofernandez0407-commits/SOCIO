@@ -183,7 +183,7 @@ export class SocioAudioEngine {
     if (!this.outputCtx) {
       this.outputCtx = createSafeAudioContext(24000);
       this.analyser = this.outputCtx.createAnalyser();
-      this.analyser.fftSize = 256;
+      this.analyser.fftSize = 1024;
       this.analyser.smoothingTimeConstant = 0.55;
 
       // Gentle dynamics compressor / limiter to protect small device/phone speakers
@@ -208,8 +208,8 @@ export class SocioAudioEngine {
   }
 
   private startRmsLoop() {
-    const outBuf = new Uint8Array(128);
-    const inBuf = new Uint8Array(128);
+    const outBuf = new Uint8Array(1024);
+    const inBuf = new Uint8Array(1024);
     const tick = () => {
       let outRms = 0;
       let inRms = 0;
@@ -265,7 +265,7 @@ export class SocioAudioEngine {
     }
     this.sourceNode = this.inputCtx.createMediaStreamSource(this.mediaStream);
     this.micAnalyser = this.inputCtx.createAnalyser();
-    this.micAnalyser.fftSize = 256;
+    this.micAnalyser.fftSize = 1024;
 
     this.processor = this.inputCtx.createScriptProcessor(2048, 1, 1);
     this.silentSinkGain = this.inputCtx.createGain();

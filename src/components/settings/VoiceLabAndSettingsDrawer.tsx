@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   VOICE_COMPARISON_PHRASES,
+  type CharacterEventId,
   type DeviceInfo,
   type GeminiVoiceName,
   type MemberProfile,
@@ -12,7 +13,8 @@ import {
   type VoiceConfigState,
   type VoiceRegister,
 } from '../../../shared/types.ts';
-import { CORE_V6_EXPRESSIONS, EXPRESSION_PRESETS } from '../../engine/ExpressionManager.ts';
+import { EXPRESSION_PRESETS, USER_FACING_EXPRESSIONS } from '../../engine/ExpressionManager.ts';
+import { apiFetch } from '../../utils/apiClient.ts';
 import { SocioIcon } from '../icons/SocioIcons.tsx';
 import { PWAInstallButton } from '../PWAInstallButton.tsx';
 import { IconCatalogPanel } from './IconCatalogPanel.tsx';
@@ -35,6 +37,7 @@ interface VoiceLabAndSettingsDrawerProps {
   onToggleHardwarePureMode: () => void;
   activeExpression: SocioExpression;
   onPreviewExpression: (expr: SocioExpression) => void;
+  onTriggerAction?: (eventId: CharacterEventId) => void;
   volume: number;
   onChangeVolume: (vol: number) => void;
   smokingConfig: SmokingConfig;
@@ -47,6 +50,29 @@ interface VoiceLabAndSettingsDrawerProps {
   onRetrySync?: () => Promise<void>;
   syncingRetry?: boolean;
 }
+
+const TESTABLE_ACTIONS: Array<{ id: CharacterEventId; label: string }> = [
+  { id: 'smoke_cigar', label: 'Fumar' },
+  { id: 'drink_beer', label: 'Cerveza' },
+  { id: 'drink_coffee', label: 'Café' },
+  { id: 'toast', label: 'Brindar' },
+  { id: 'wear_glasses', label: 'Gafas de sol' },
+  { id: 'wave', label: 'Saludar' },
+  { id: 'clap', label: 'Aplaudir' },
+  { id: 'slow_clap', label: 'Aplauso lento' },
+  { id: 'celebrate', label: 'Celebrar' },
+  { id: 'laugh', label: 'Reír' },
+  { id: 'wink', label: 'Guiñar' },
+  { id: 'scratch_face', label: 'Rascarse' },
+  { id: 'yawn', label: 'Bostezar' },
+  { id: 'sleep', label: 'Echar una siesta' },
+  { id: 'sneeze', label: 'Estornudar' },
+  { id: 'hiccup', label: 'Hipo' },
+  { id: 'judge_look', label: 'Mirada de juicio' },
+  { id: 'gossip_look', label: 'Cotilleo' },
+  { id: 'hangover', label: 'Resaca' },
+  { id: 'indignant', label: 'Indignado' },
+];
 
 const VOICES: Array<{ name: GeminiVoiceName; desc: string }> = [
   { name: 'Charon', desc: 'Grave, templado y firme' },
@@ -80,6 +106,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
   onToggleHardwarePureMode,
   activeExpression,
   onPreviewExpression,
+  onTriggerAction,
   volume,
   onChangeVolume,
   smokingConfig,
@@ -119,7 +146,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
   const handleCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
-    const res = await fetch('/api/members', {
+    const res = await apiFetch('/api/members', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -139,7 +166,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
   };
 
   const handleRemoveMember = async (id: string) => {
-    await fetch(`/api/members/${id}`, { method: 'DELETE' });
+    await apiFetch(`/api/members/${id}`, { method: 'DELETE' });
     if (activeMemberId === id) onSelectMember(null);
     await onRefresh();
   };
@@ -148,7 +175,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
     setVoiceError(null);
     setPlayingPhraseIdx(idx);
     try {
-      const res = await fetch('/api/tts', {
+      const res = await apiFetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -170,7 +197,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
   };
 
   const handleSaveVoice = async (engine: 'live' | 'tts') => {
-    await fetch('/api/config/voice', {
+    await apiFetch('/api/config/voice', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -184,7 +211,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
   };
 
   const handleUpdatePersonality = async (patch: Partial<PersonalityConfigState>) => {
-    await fetch('/api/config/personality', {
+    await apiFetch('/api/config/personality', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -329,7 +356,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
               <div className="space-y-2">
                 <h3 className="text-sm font-semibold text-white">Pruebas comparativas reales (Google Gemini)</h3>
                 <p className="text-xs text-neutral-400">
-                  Evaluación real de audio sobre voces predefinidas de Google (`Charon`, `Fenrir`, `Puck`) con la instrucción vocal norteña de SOCIO.
+                  Evaluación real de audio sobre voces predefinidas de Google (Charon, Fenrir y Puck) con la instrucción vocal norteña de SOCIO.
                 </p>
               </div>
 
@@ -393,7 +420,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
               {/* 5 Benchmark phrases */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-neutral-400">
-                  <span>Frases de referencia (§8.4)</span>
+                  <span>Frases de referencia</span>
                   {lastLatency !== null && (
                     <span className="font-mono-tabular text-[#FF7900]">Última síntesis: {lastLatency} ms</span>
                   )}
@@ -510,9 +537,9 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                 </label>
 
                 <div className="space-y-2 border-t border-white/10 pt-4">
-                  <h4 className="text-xs font-semibold text-neutral-300">Probar expresiones faciales (V6.0)</h4>
+                  <h4 className="text-xs font-semibold text-neutral-300">Probar expresiones faciales</h4>
                   <div className="grid grid-cols-2 gap-1.5">
-                    {CORE_V6_EXPRESSIONS.map((expr) => (
+                    {USER_FACING_EXPRESSIONS.map((expr) => (
                       <button
                         key={expr}
                         type="button"
@@ -529,13 +556,32 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                   </div>
                 </div>
 
-                {/* Sección 10 & 11: Configuración web y modo prueba interno de cigarro digital */}
+                <div className="space-y-2 border-t border-white/10 pt-4">
+                  <h4 className="text-xs font-semibold text-neutral-300">Probar acciones</h4>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {TESTABLE_ACTIONS.map((action) => (
+                      <button
+                        key={action.id}
+                        type="button"
+                        onClick={() => {
+                          onTriggerAction?.(action.id);
+                          onClose();
+                        }}
+                        className="rounded-lg bg-[#171717] px-3 py-2 text-left text-xs font-medium text-neutral-300 transition-colors hover:bg-[#FF7900] hover:text-[#080808]"
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Configuración web y modo prueba interno de cigarro digital */}
                 <div className="space-y-4 border-t border-white/10 pt-4">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <SocioIcon name="ember" size={16} className="text-[#FF7900]" />
                       <h4 className="text-xs font-semibold text-white">
-                        Cigarro digital autónomo (V1.0)
+                        Cigarro digital autónomo
                       </h4>
                     </div>
                     <span className="font-mono-tabular text-[11px] text-neutral-400">
@@ -574,7 +620,11 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                     />
                   </label>
 
-                  <div className="grid grid-cols-2 gap-3 text-xs">
+                  <details className="rounded-xl border border-white/10 bg-[#141414] px-3.5 py-2.5">
+                    <summary className="cursor-pointer select-none text-xs font-medium text-neutral-300 hover:text-white">
+                      Ajustes finos (avanzado)
+                    </summary>
+                    <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
                     <div className="space-y-1">
                       <div className="flex justify-between text-neutral-400">
                         <span>Intervalo mín.</span>
@@ -788,6 +838,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                       />
                     </div>
                   </div>
+                  </details>
 
                   {/* Modo de prueba interno (solo en panel web, jamás en pantalla física) */}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -847,9 +898,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                     <span className={supabaseStatus?.ready ? 'text-[#FF7900] font-medium' : 'text-neutral-300'}>
                       {supabaseStatus?.ready
                         ? 'Conectado'
-                        : supabaseStatus?.configured
-                          ? 'Reintentando en cola local'
-                          : 'Solo SQLite local'}
+                        : 'Sin conexión: los datos no se están guardando'}
                     </span>
                   </div>
                   <div className="flex items-center justify-between font-mono-tabular">

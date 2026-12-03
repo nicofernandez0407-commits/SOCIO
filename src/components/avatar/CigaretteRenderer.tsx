@@ -101,120 +101,109 @@ export const CigaretteRenderer: React.FC<CigaretteRendererProps> = ({
 
   const { cornerX, cornerY } = computeMouthAnchor(mouthPose, frame.side);
   const isLeft = frame.side === 'left';
-  const slideOffset = (1 - frame.slideProgress) * 145;
-  const cigOpacity = Math.min(1, frame.slideProgress * 1.45);
+  const slideOffset = (1 - frame.slideProgress) * 165;
   const restAngleDeg = 12 - frame.inhaleTiltDeg;
+  const CIG_SCALE = 1.45;
 
   const ember = frame.ember;
-  const tipX = 44.5;
+  const tipX = 43.5;
   const tipY = 0;
 
   return (
     <g pointerEvents="none" aria-hidden="true">
       <defs>
         <radialGradient id="socioEmberHalo" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#FF9D3B" stopOpacity="0.95" />
-          <stop offset="42%" stopColor="#FF7900" stopOpacity="0.52" />
+          <stop offset="0%" stopColor="#FF7900" stopOpacity="0.95" />
+          <stop offset="48%" stopColor="#FF7900" stopOpacity="0.45" />
           <stop offset="100%" stopColor="#FF7900" stopOpacity="0" />
         </radialGradient>
 
         <radialGradient id="socioSmokeWisp" cx="48%" cy="46%" r="50%">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.82" />
-          <stop offset="32%" stopColor="#F4F5F7" stopOpacity="0.48" />
-          <stop offset="68%" stopColor="#E5E7EB" stopOpacity="0.14" />
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.88" />
+          <stop offset="38%" stopColor="#FFFFFF" stopOpacity="0.5" />
+          <stop offset="72%" stopColor="#FFFFFF" stopOpacity="0.16" />
           <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
         </radialGradient>
       </defs>
 
-      {/* Digital Cigarette anchored cleanly to the real mouth corner */}
-      {frame.cigaretteVisible && (
+      {/* Digital Cigarette anchored cleanly to the real mouth corner (strictly opacity 1, enters/exits by sliding) */}
+      {frame.cigaretteVisible && frame.slideProgress > 0.01 && (
         <g
-          opacity={cigOpacity.toFixed(3)}
-          transform={`translate(${cornerX.toFixed(2)} ${cornerY.toFixed(2)}) scale(${isLeft ? -1 : 1} 1) rotate(${restAngleDeg.toFixed(2)}) translate(${slideOffset.toFixed(2)} 0)`}
+          opacity="1"
+          transform={`translate(${cornerX.toFixed(2)} ${cornerY.toFixed(2)}) scale(${(isLeft ? -CIG_SCALE : CIG_SCALE).toFixed(2)} ${CIG_SCALE.toFixed(2)}) rotate(${restAngleDeg.toFixed(2)}) translate(${slideOffset.toFixed(2)} 0)`}
         >
-          {/* Ambient incandescent ember halo (pulses with breath + random intensity) */}
-          {ember.intensity > 0.01 && (
-            <>
-              <circle
-                cx={tipX}
-                cy={tipY}
-                r={(ember.haloRadius * 1.28).toFixed(2)}
-                fill="url(#socioEmberHalo)"
-                opacity={(ember.haloOpacity * 0.42).toFixed(3)}
-              />
-              <circle
-                cx={tipX}
-                cy={tipY}
-                r={ember.haloRadius.toFixed(2)}
-                fill="url(#socioEmberHalo)"
-                opacity={ember.haloOpacity.toFixed(3)}
-              />
-            </>
+          {/* Ambient orange ember glow while inhaling/lit */}
+          {ember.intensity > 0.05 && (
+            <circle
+              cx={tipX}
+              cy={tipY}
+              r={ember.haloRadius.toFixed(2)}
+              fill="url(#socioEmberHalo)"
+              opacity={ember.haloOpacity.toFixed(3)}
+            />
           )}
 
-          {/* Sleek minimalist cigarette rod */}
+          {/* Black knockout collar so cigarette separates cleanly from the mouth corner */}
           <rect
-            x={-1}
-            y={-2.5}
-            width={45}
-            height={5}
-            rx={2.5}
-            fill="#EBECEE"
+            x={-2}
+            y={-3.5}
+            width={49}
+            height={7}
+            rx={3.5}
+            fill="#000000"
           />
 
-          {/* Subtle warm filter */}
+          {/* Pure white filter */}
           <rect
             x={-1}
             y={-2.5}
-            width={11.5}
+            width={10.5}
             height={5}
             rx={2.2}
-            fill="#C7B299"
+            fill="#FFFFFF"
           />
 
-          {/* Minimalist divider band */}
+          {/* Crisp black divider line */}
           <rect
-            x={10.3}
+            x={9.5}
+            y={-2.5}
+            width={1.5}
+            height={5}
+            fill="#000000"
+          />
+
+          {/* Pure white cigarette rod */}
+          <rect
+            x={11}
+            y={-2.5}
+            width={29}
+            height={5}
+            rx={1}
+            fill="#FFFFFF"
+          />
+
+          {/* Thin black separation before ember */}
+          <rect
+            x={40}
             y={-2.5}
             width={1}
             height={5}
-            fill="#A6937C"
-            opacity={0.7}
+            fill="#000000"
           />
 
-          {/* Subtle ash tip collar */}
+          {/* Solid #FF7900 orange ember tip */}
           <rect
-            x={40.5}
+            x={41}
             y={-2.5}
-            width={3.6}
+            width={5}
             height={5}
-            rx={1.5}
-            fill="#6E6E76"
+            rx={2}
+            fill="#FF7900"
           />
-
-          {/* Incandescent orange ember core */}
-          {ember.intensity > 0.01 && (
-            <>
-              <circle
-                cx={tipX}
-                cy={tipY}
-                r={ember.coreRadius}
-                fill={ember.tipColor}
-                opacity={Math.min(1, 0.45 + ember.intensity * 0.55).toFixed(3)}
-              />
-              <circle
-                cx={tipX - 0.3}
-                cy={tipY}
-                r={Math.max(1.1, ember.coreRadius * 0.52)}
-                fill={ember.innerHotColor}
-                opacity={Math.min(1, 0.3 + ember.intensity * 0.65).toFixed(3)}
-              />
-            </>
-          )}
         </g>
       )}
 
-      {/* Organic lightweight smoke wisps driven by quadratic ease-out Y-axis transition */}
+      {/* Organic lightweight smoke wisps (opacity boosted x1.6) */}
       {particles.map((p) => (
         <circle
           key={p.id}
@@ -229,7 +218,7 @@ export const CigaretteRenderer: React.FC<CigaretteRendererProps> = ({
           cy={computeEaseOutSmokeY(p).toFixed(2)}
           r={p.radius.toFixed(2)}
           fill="url(#socioSmokeWisp)"
-          opacity={p.opacity.toFixed(3)}
+          opacity={Math.min(1, p.opacity * 1.6).toFixed(3)}
         />
       ))}
     </g>

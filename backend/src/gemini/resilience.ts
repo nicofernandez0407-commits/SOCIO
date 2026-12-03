@@ -158,6 +158,8 @@ export interface FallbackExecutionOptions<T> {
   maxAttemptsPerModel?: number;
   baseDelayMs?: number;
   maxTotalTimeMs?: number;
+  attemptTimeoutMs?: number;
+  deadlineMs?: number;
   sleepFn?: (ms: number) => Promise<void>;
   fn: (model: string, attemptIndex: number) => Promise<T>;
 }
@@ -170,6 +172,27 @@ export interface FallbackExecutionResult<T> {
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function runWithAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`DEADLINE_EXCEEDED: intento agotado tras ${Math.round(timeoutMs)} ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 export async function executeWithModelFallback<T>(
   opts: FallbackExecutionOptions<T>
@@ -184,6 +207,10 @@ export async function executeWithModelFallback<T>(
   const maxTotalTimeMs = opts.maxTotalTimeMs ?? 20_000;
   const sleep = opts.sleepFn ?? defaultSleep;
   const startedAt = Date.now();
+  const effectiveDeadlineMs =
+    typeof opts.deadlineMs === 'number'
+      ? Math.min(startedAt + maxTotalTimeMs, opts.deadlineMs)
+      : startedAt + maxTotalTimeMs;
 
   const attemptedModels: string[] = [];
   let totalAttempts = 0;
@@ -193,15 +220,28 @@ export async function executeWithModelFallback<T>(
   for (let mIdx = 0; mIdx < uniqueModels.length; mIdx++) {
     const model = uniqueModels[mIdx];
     const hasMoreModels = mIdx < uniqueModels.length - 1;
+    const remainingBeforeModel = effectiveDeadlineMs - Date.now();
+    if (remainingBeforeModel <= 120 && totalAttempts > 0) {
+      break;
+    }
     attemptedModels.push(model);
 
     for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
-      if (Date.now() - startedAt > maxTotalTimeMs && totalAttempts > 0) {
+      const remainingBeforeAttempt = effectiveDeadlineMs - Date.now();
+      if (remainingBeforeAttempt <= 120 && totalAttempts > 0) {
         break;
       }
       totalAttempts += 1;
+
+      const attemptBudgetMs =
+        typeof opts.attemptTimeoutMs === 'number' && opts.attemptTimeoutMs > 0
+          ? Math.min(opts.attemptTimeoutMs, Math.max(200, remainingBeforeAttempt))
+          : typeof opts.deadlineMs === 'number'
+            ? Math.max(200, remainingBeforeAttempt)
+            : 0;
+
       try {
-        const value = await opts.fn(model, attempt);
+        const value = await runWithAttemptTimeout(opts.fn(model, attempt), attemptBudgetMs);
         return {
           value,
           modelUsed: model,
@@ -222,7 +262,7 @@ export async function executeWithModelFallback<T>(
           throw err;
         }
 
-        const remainingMs = maxTotalTimeMs - (Date.now() - startedAt);
+        const remainingMs = effectiveDeadlineMs - Date.now();
         const hasRetryOnSameModel = attempt < maxAttemptsPerModel;
 
         if (remainingMs <= 120) {

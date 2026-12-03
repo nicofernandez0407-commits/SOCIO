@@ -91,15 +91,12 @@ export interface FaceAnimationEngineProps {
 const INITIAL_EYE_HANDLES = (): EyeDomHandles => ({
   group: null,
   body: null,
-  closed: null,
-  arc: null,
 });
 
 const INITIAL_MOUTH_HANDLES = (): MouthDomHandles => ({
   hitEllipse: null,
   group: null,
-  closedPath: null,
-  openPath: null,
+  path: null,
 });
 
 interface OverlayRenderBundle {
@@ -290,7 +287,7 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
 
     if (activeCommandAction.eventId === 'smoke_cigar') {
       eventsEngineRef.current?.interruptAll(false);
-      schedulerRef.current?.requestManualTest();
+      schedulerRef.current?.scheduleNext(now, propsRef.current.smokingConfig);
       if (!sequenceManagerRef.current?.isActive()) {
         sequenceManagerRef.current?.startSequence(propsRef.current.smokingConfig);
       }
@@ -513,7 +510,7 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
       const baseExprForIdle = idleAction.active
         ? idleAction.expression
         : isDrowsyCue && p.expression === 'normal'
-          ? 'pensando'
+          ? 'cansado'
           : p.expression;
       const activeExpr =
         eventOut.expressionOverride ??
@@ -648,7 +645,7 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
 
       {onToggleTalkButton && (
         <div
-          className="pointer-events-auto absolute left-1/2 bottom-[11%] -translate-x-1/2 z-20 flex items-center justify-center"
+          className="pointer-events-auto absolute left-1/2 bottom-[3%] -translate-x-1/2 z-20 flex items-center justify-center"
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}

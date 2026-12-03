@@ -29,6 +29,12 @@ import { AudioSyncController } from './engine/AudioSyncController.ts';
 import { sharedSoundEngine } from './engine/CharacterSoundEngine.ts';
 import { useConversationStateMachine } from './engine/ConversationState.ts';
 import { useTouchController } from './engine/TouchController.ts';
+import {
+  apiFetch,
+  buildWsAccessProtocols,
+  onAccessKeyRequired,
+  setSocioAccessKey,
+} from './utils/apiClient.ts';
 
 function sanitizeUiErrorMessage(raw: string | null | undefined): string {
   const msg = (raw || '').trim();
@@ -141,8 +147,18 @@ export default function App() {
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [supabaseStatus, setSupabaseStatus] = useState<SyncQueueStatus | null>(null);
   const [syncingRetry, setSyncingRetry] = useState(false);
+  const [accessKeyModalOpen, setAccessKeyModalOpen] = useState(false);
+  const [accessKeyInput, setAccessKeyInput] = useState('');
+  const [accessKeyError, setAccessKeyError] = useState<string | null>(null);
+  const [verifyingAccessKey, setVerifyingAccessKey] = useState(false);
   const commandSeqRef = useRef(0);
   const seenExecutionIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return onAccessKeyRequired(() => {
+      setAccessKeyModalOpen(true);
+    });
+  }, []);
 
   const dispatchCommandAction = useCallback((eventId: CharacterEventId, executionId?: string) => {
     if (executionId) {
@@ -298,8 +314,8 @@ export default function App() {
       qs.set('scope', scope);
 
       const [stateRes, memRes] = await Promise.all([
-        fetch(`/api/state?${qs.toString()}`),
-        fetch(`/api/memories?${activeMemberId ? `memberId=${encodeURIComponent(activeMemberId)}` : ''}`),
+        apiFetch(`/api/state?${qs.toString()}`),
+        apiFetch(`/api/memories?${activeMemberId ? `memberId=${encodeURIComponent(activeMemberId)}` : ''}`),
       ]);
 
       if (stateRes.ok) {
@@ -333,7 +349,7 @@ export default function App() {
         limit: '30',
       });
       if (activeMemberId) qs.set('memberId', activeMemberId);
-      const res = await fetch(`/api/messages?${qs.toString()}`);
+      const res = await apiFetch(`/api/messages?${qs.toString()}`);
       if (!res.ok) return;
       const data = await res.json();
       const older: ChatMessageItem[] = data.messages || [];
@@ -353,7 +369,7 @@ export default function App() {
     if (!navigator.onLine || syncingRetry) return;
     setSyncingRetry(true);
     try {
-      const res = await fetch('/api/sync/retry', { method: 'POST' });
+      const res = await apiFetch('/api/sync/retry', { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         if (data.supabase) setSupabaseStatus(data.supabase);
@@ -366,7 +382,7 @@ export default function App() {
   useEffect(() => {
     void refreshState();
     const isMobile = /iphone|ipad|ipod|android/i.test(navigator.userAgent);
-    void fetch('/api/devices/register', {
+    void apiFetch('/api/devices/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -482,7 +498,7 @@ export default function App() {
 
       try {
         const shouldSpeak = volume > 0.02;
-        const res = await fetch('/api/voice-turn', {
+        const res = await apiFetch('/api/voice-turn', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -663,7 +679,10 @@ export default function App() {
       wsRef.current = null;
     }
 
-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws/live?${params.toString()}`);
+    const wsProtocols = buildWsAccessProtocols();
+    const ws = wsProtocols
+      ? new WebSocket(`${protocol}//${window.location.host}/ws/live?${params.toString()}`, wsProtocols)
+      : new WebSocket(`${protocol}//${window.location.host}/ws/live?${params.toString()}`);
     wsRef.current = ws;
 
     ws.onopen = async () => {
@@ -937,7 +956,7 @@ export default function App() {
 
     try {
       const shouldSpeak = volume > 0.02;
-      const res = await fetch('/api/chat', {
+      const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1016,7 +1035,7 @@ export default function App() {
   const handleSpeakText = async (text: string) => {
     try {
       touchActivity();
-      const res = await fetch('/api/tts', {
+      const res = await apiFetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
@@ -1047,11 +1066,41 @@ export default function App() {
     setExpression(expr);
   };
 
+  const handleTriggerAction = (eventId: CharacterEventId) => {
+    touchActivity();
+    setBehaviorState('IDLE');
+    dispatchCommandAction(eventId);
+  };
+
+  const handleSubmitAccessKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const candidate = accessKeyInput.trim();
+    if (!candidate || verifyingAccessKey) return;
+    setVerifyingAccessKey(true);
+    setAccessKeyError(null);
+    setSocioAccessKey(candidate);
+    try {
+      const res = await apiFetch('/api/state');
+      if (res.ok) {
+        setAccessKeyModalOpen(false);
+        setAccessKeyInput('');
+        await refreshState();
+        setLibrarySyncSignal((n) => n + 1);
+      } else {
+        setAccessKeyError('Clave incorrecta. Inténtalo de nuevo.');
+      }
+    } catch {
+      setAccessKeyError('No se pudo verificar la clave en este momento.');
+    } finally {
+      setVerifyingAccessKey(false);
+    }
+  };
+
   return (
     <div className="relative flex h-[100dvh] w-full items-center justify-center bg-black text-white overflow-hidden">
-      {/* Hidden-until-hover/focus web drawer corner triggers (0 visual clutter on black face) */}
+      {/* Subtle corner drawer triggers visible on mobile (opacity-45 -> 100 on touch/hover/focus) */}
       {!hardwarePureMode && (
-        <div className="fixed top-3 right-3 z-20 flex items-center gap-1 opacity-0 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
+        <div className="fixed top-3 right-3 z-20 flex items-center gap-1 opacity-45 hover:opacity-100 active:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
           <button
             type="button"
             onClick={() => setOpenDrawer('history')}
@@ -1202,6 +1251,7 @@ export default function App() {
         onToggleHardwarePureMode={() => setHardwarePureMode((v) => !v)}
         activeExpression={expression}
         onPreviewExpression={handlePreviewExpression}
+        onTriggerAction={handleTriggerAction}
         volume={volume}
         onChangeVolume={setVolume}
         smokingConfig={smokingConfig}
@@ -1219,6 +1269,50 @@ export default function App() {
         onRetrySync={handleRetrySync}
         syncingRetry={syncingRetry}
       />
+
+      {/* Modal de clave de acceso en memoria (solo aparece si SOCIO_ACCESS_KEY está activa en el servidor) */}
+      {accessKeyModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleSubmitAccessKey}
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-white/15 bg-[#0D0D0D] p-5 text-white shadow-2xl"
+          >
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-white">Acceso restringido</h2>
+              <p className="text-xs text-neutral-400">
+                Introduce la clave de acceso de SOCIO para esta sesión. Solo se mantiene en memoria.
+              </p>
+            </div>
+            <input
+              type="password"
+              autoFocus
+              value={accessKeyInput}
+              onChange={(e) => setAccessKeyInput(e.target.value)}
+              placeholder="Clave de acceso"
+              className="w-full rounded-lg border border-white/15 bg-[#171717] px-3 py-2.5 text-sm text-white placeholder-neutral-500 focus:border-[#FF7900] focus:outline-none"
+            />
+            {accessKeyError && (
+              <p className="text-xs text-[#FF5A4E]">{accessKeyError}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAccessKeyModalOpen(false)}
+                className="rounded-lg border border-white/15 px-3 py-2 text-xs text-neutral-300 hover:bg-white/5"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={verifyingAccessKey || !accessKeyInput.trim()}
+                className="rounded-lg bg-[#FF7900] px-4 py-2 text-xs font-semibold text-[#080808] disabled:opacity-50"
+              >
+                {verifyingAccessKey ? 'Comprobando...' : 'Entrar'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

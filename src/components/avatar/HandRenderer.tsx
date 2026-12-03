@@ -18,20 +18,16 @@ export interface HandRendererProps {
   pose: HandPoseState | null;
 }
 
-/**
- * HandRenderer:
- * Minimalist flat cartoon off-white single hand (#F2EFE9).
- * - 3 articulated fingers + 1 thumb
- * - Zero outline, zero shadow, zero gradient, zero wrist/forearm
- * - Supports horizontal mirroring and edge entry/exit
- */
-export const HandRenderer: React.FC<HandRendererProps> = ({ pose }) => {
-  if (!pose || !pose.visible || pose.opacity <= 0.01) {
-    return null;
-  }
-
-  const mirrorScaleX = pose.mirror ? -1 : 1;
-  const transform = `translate(${pose.x.toFixed(1)} ${pose.y.toFixed(1)}) rotate(${pose.rotationDeg.toFixed(1)}) scale(${(
+function renderSingleHand(
+  pose: HandPoseState,
+  x: number,
+  y: number,
+  rotationDeg: number,
+  mirror: boolean,
+  keySuffix: string
+): React.ReactElement {
+  const mirrorScaleX = mirror ? -1 : 1;
+  const transform = `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${rotationDeg.toFixed(1)}) scale(${(
     pose.scale * mirrorScaleX
   ).toFixed(3)} ${pose.scale.toFixed(3)})`;
 
@@ -39,15 +35,36 @@ export const HandRenderer: React.FC<HandRendererProps> = ({ pose }) => {
 
   return (
     <g
-      data-socio-hand="true"
+      key={keySuffix}
+      data-socio-hand={keySuffix === 'primary' ? 'true' : 'twin'}
       transform={transform}
-      opacity={pose.opacity.toFixed(3)}
+      opacity="1"
       pointerEvents="none"
     >
-      {/* Articulated thumb + 3 fingers (flat rounded capsules, zero outline/shadow) */}
+      {/* Black knockout outline underneath for clean separation over white objects/mouth */}
       {fingers.map((f, idx) => (
         <path
-          key={idx}
+          key={`out-${idx}`}
+          d={buildFingerPath(f)}
+          fill="none"
+          stroke="#000000"
+          strokeWidth={(f.thickness + 6).toFixed(1)}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
+      <ellipse
+        cx="0"
+        cy="0"
+        rx={(pose.palmRadiusX + 3).toFixed(1)}
+        ry={(pose.palmRadiusY + 3).toFixed(1)}
+        fill="#000000"
+      />
+
+      {/* Articulated thumb + 3 fingers in pure white */}
+      {fingers.map((f, idx) => (
+        <path
+          key={`fg-${idx}`}
           d={buildFingerPath(f)}
           fill="none"
           stroke={HAND_OFF_WHITE}
@@ -57,7 +74,7 @@ export const HandRenderer: React.FC<HandRendererProps> = ({ pose }) => {
         />
       ))}
 
-      {/* Minimalist rounded palm uniting the fingers seamlessly without wrist or forearm */}
+      {/* Minimalist rounded palm uniting the fingers seamlessly */}
       <ellipse
         cx="0"
         cy="0"
@@ -65,6 +82,32 @@ export const HandRenderer: React.FC<HandRendererProps> = ({ pose }) => {
         ry={pose.palmRadiusY.toFixed(1)}
         fill={HAND_OFF_WHITE}
       />
+    </g>
+  );
+}
+
+/**
+ * HandRenderer:
+ * Minimalist flat cartoon white hand (#FFFFFF) with black knockout outline underneath.
+ * Opacity is strictly 0 (unmounted) or 1. Supports mirrored twin hand across x = 233 for clapping.
+ */
+export const HandRenderer: React.FC<HandRendererProps> = ({ pose }) => {
+  if (!pose || !pose.visible || pose.opacity <= 0) {
+    return null;
+  }
+
+  return (
+    <g pointerEvents="none">
+      {renderSingleHand(pose, pose.x, pose.y, pose.rotationDeg, pose.mirror, 'primary')}
+      {pose.twin &&
+        renderSingleHand(
+          pose,
+          466 - pose.x,
+          pose.y,
+          -pose.rotationDeg,
+          !pose.mirror,
+          'twin'
+        )}
     </g>
   );
 };

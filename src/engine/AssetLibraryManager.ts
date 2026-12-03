@@ -1,5 +1,6 @@
 import type { DeclarativeAnimationSpec, ObjectAssetRecord } from '../../shared/types.ts';
 import type { CommandToActionEngine } from '../../shared/commandToAction.ts';
+import { apiFetch } from '../utils/apiClient.ts';
 import { CharacterEventsEngine } from './CharacterEventsEngine.ts';
 import { HandEngine } from './HandEngine.ts';
 import { type ObjectEngine, parseValidatedSvgViewBox, validateSafeSvg } from './ObjectEngine.ts';
@@ -235,7 +236,7 @@ export class AssetLibraryManager {
       return;
     }
     try {
-      const res = await fetch('/api/library');
+      const res = await apiFetch('/api/library');
       if (!res.ok) return;
       const data = (await res.json()) as {
         objects?: ObjectAssetRecord[];

@@ -11,7 +11,15 @@ export type SocioExpression =
   | 'escuchando'
   | 'guinando'
   | 'celebrando'
-  | 'desconfiado';
+  | 'desconfiado'
+  | 'aburrido'
+  | 'cansado'
+  | 'triste'
+  | 'error'
+  | 'desconectado'
+  | 'bostezando'
+  | 'apretado'
+  | 'chulo';
 
 export type SocioBehaviorState =
   | 'IDLE'
