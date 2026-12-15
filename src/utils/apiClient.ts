@@ -73,14 +73,92 @@ export function buildWsAccessProtocols(): string[] | undefined {
   return ['socio.v1', `socio-key.${encodeBase64UrlUtf8(inMemoryAccessKey)}`];
 }
 
+// ---------------------------------------------------------------------------
+// Sesión de usuario (login). Se guarda en el dispositivo para no pedirla cada vez.
+// ---------------------------------------------------------------------------
+export interface StoredAuthSession {
+  token: string;
+  memberId: string;
+  username: string | null;
+  displayName: string;
+  expiresAt: string;
+}
+
+const AUTH_STORAGE_KEY = 'socio_auth_session';
+const ACTIVE_MEMBER_KEY = 'socio_active_member';
+
+function readStoredAuth(): StoredAuthSession | null {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(AUTH_STORAGE_KEY) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredAuthSession;
+    if (!parsed?.token || !parsed?.memberId) return null;
+    if (parsed.expiresAt && Date.parse(parsed.expiresAt) <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+let authSession: StoredAuthSession | null = readStoredAuth();
+const sessionExpiredListeners = new Set<() => void>();
+
+export function getAuthSession(): StoredAuthSession | null {
+  return authSession;
+}
+
+export function saveAuthSession(session: StoredAuthSession): void {
+  authSession = session;
+  try {
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+    localStorage.setItem(ACTIVE_MEMBER_KEY, session.memberId);
+  } catch {
+    // Storage unavailable: the session lives in memory until the tab closes
+  }
+}
+
+export function clearAuthSession(): void {
+  authSession = null;
+  try {
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+    localStorage.removeItem(ACTIVE_MEMBER_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function onSessionExpired(listener: () => void): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+const PUBLIC_AUTH_PATHS = ['/api/auth/login', '/api/auth/register'];
+
 export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers ?? undefined);
   if (inMemoryAccessKey) {
     headers.set('x-socio-access-key', inMemoryAccessKey);
   }
+  const isPublicAuthCall = PUBLIC_AUTH_PATHS.some((p) => input.startsWith(p));
+  if (authSession?.token && !isPublicAuthCall && !headers.has('authorization')) {
+    headers.set('authorization', `Bearer ${authSession.token}`);
+  }
   const res = await fetch(input, { ...init, headers });
-  if (res.status === 401 && input.startsWith('/api/')) {
-    notifyUnauthorized();
+  if (res.status === 401 && input.startsWith('/api/') && !isPublicAuthCall) {
+    let body: { accessKeyRequired?: boolean; sessionInvalid?: boolean } | null = null;
+    try {
+      body = await res.clone().json();
+    } catch {
+      body = null;
+    }
+    if (body?.sessionInvalid) {
+      clearAuthSession();
+      for (const listener of sessionExpiredListeners) listener();
+    } else {
+      notifyUnauthorized();
+    }
   }
   return res;
 }

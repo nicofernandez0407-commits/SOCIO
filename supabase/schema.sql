@@ -264,3 +264,13 @@ ALTER TABLE public.system_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.object_assets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.animation_library ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.animation_diagnostics ENABLE ROW LEVEL SECURITY;
+
+-- 19. member_credentials (usuario + contraseña para el login de cada colega; hash scrypt)
+CREATE TABLE IF NOT EXISTS public.member_credentials (
+  member_id TEXT PRIMARY KEY REFERENCES public.members(id) ON DELETE CASCADE,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.member_credentials ENABLE ROW LEVEL SECURITY;

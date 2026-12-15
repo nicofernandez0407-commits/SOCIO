@@ -29,6 +29,7 @@ export interface SupabaseMinimalClient {
 export interface SupabaseHydrationSnapshot {
   groups: Array<Record<string, unknown>>;
   members: Array<Record<string, unknown>>;
+  member_credentials?: Array<Record<string, unknown>>;
   user_profiles: Array<Record<string, unknown>>;
   devices: Array<Record<string, unknown>>;
   conversations: Array<Record<string, unknown>>;
@@ -169,6 +170,14 @@ export class SupabasePersistenceAdapter {
         readAll('animation_library'),
       ]);
 
+      // Optional table: older Supabase projects may not have it yet (login then stays local)
+      let member_credentials: Array<Record<string, unknown>> = [];
+      try {
+        member_credentials = await readAll('member_credentials');
+      } catch (err) {
+        console.warn('[Supabase] member_credentials no disponible:', (err as Error)?.message || err);
+      }
+
       this.ready = true;
       this.lastError = null;
       return {
@@ -176,6 +185,7 @@ export class SupabasePersistenceAdapter {
         snapshot: {
           groups,
           members,
+          member_credentials,
           user_profiles,
           devices,
           conversations,

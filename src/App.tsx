@@ -33,9 +33,11 @@ import { useTouchController } from './engine/TouchController.ts';
 import {
   apiFetch,
   buildWsAccessProtocols,
+  getAuthSession,
   onAccessKeyRequired,
   setSocioAccessKey,
 } from './utils/apiClient.ts';
+import { logoutSocio } from './components/auth/AuthGate.tsx';
 
 function sanitizeUiErrorMessage(raw: string | null | undefined): string {
   const msg = (raw || '').trim();
@@ -100,8 +102,9 @@ export default function App() {
   });
 
   const [members, setMembers] = useState<MemberProfile[]>([]);
-  const [activeMemberId, setActiveMemberId] = useState<string | null>(() =>
-    localStorage.getItem('socio_active_member')
+  // With login, the active colleague is always the logged-in user
+  const [activeMemberId, setActiveMemberId] = useState<string | null>(
+    () => getAuthSession()?.memberId ?? localStorage.getItem('socio_active_member')
   );
   const [scope, setScope] = useState<MemoryScope>('collective');
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
@@ -332,6 +335,7 @@ export default function App() {
         // A remembered colleague that no longer exists (e.g. lost data) must not stay selected
         if (
           activeMemberId &&
+          activeMemberId !== getAuthSession()?.memberId &&
           Array.isArray(data.members) &&
           !data.members.some((m: { id: string }) => m.id === activeMemberId)
         ) {
@@ -415,6 +419,9 @@ export default function App() {
   }, [hardwarePureMode, refreshState]);
 
   const handleSelectMember = (id: string | null) => {
+    // Logged-in people always talk as themselves
+    const loggedMemberId = getAuthSession()?.memberId;
+    if (loggedMemberId && id !== loggedMemberId) return;
     setActiveMemberId(id);
     if (id) {
       localStorage.setItem('socio_active_member', id);
@@ -1357,6 +1364,8 @@ export default function App() {
         members={members}
         activeMemberId={activeMemberId}
         onSelectMember={handleSelectMember}
+        loggedInAs={getAuthSession()}
+        onLogout={logoutSocio}
         personality={personality}
         voiceConfig={voiceConfig}
         devices={devices}

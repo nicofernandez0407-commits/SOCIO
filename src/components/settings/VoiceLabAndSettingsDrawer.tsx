@@ -14,7 +14,7 @@ import {
   type VoiceRegister,
 } from '../../../shared/types.ts';
 import { EXPRESSION_PRESETS, USER_FACING_EXPRESSIONS } from '../../engine/ExpressionManager.ts';
-import { apiFetch } from '../../utils/apiClient.ts';
+import { apiFetch, type StoredAuthSession } from '../../utils/apiClient.ts';
 import { SocioIcon } from '../icons/SocioIcons.tsx';
 import { PWAInstallButton } from '../PWAInstallButton.tsx';
 import { IconCatalogPanel } from './IconCatalogPanel.tsx';
@@ -26,6 +26,9 @@ interface VoiceLabAndSettingsDrawerProps {
   members: MemberProfile[];
   activeMemberId: string | null;
   onSelectMember: (id: string | null) => void;
+  /** Logged-in user (login screen). When present, this person always talks as themselves. */
+  loggedInAs?: StoredAuthSession | null;
+  onLogout?: () => void;
   personality: PersonalityConfigState;
   voiceConfig: VoiceConfigState;
   devices: DeviceInfo[];
@@ -95,6 +98,8 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
   members,
   activeMemberId,
   onSelectMember,
+  loggedInAs = null,
+  onLogout,
   personality,
   voiceConfig,
   devices,
@@ -260,10 +265,34 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
           {/* TAB 1: MEMBERS */}
           {tab === 'members' && (
             <div className="space-y-5">
+              {loggedInAs && (
+                <div className="flex items-center justify-between gap-3 rounded-xl bg-[#171717] px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="text-xs text-neutral-400">Has entrado como</div>
+                    <div className="truncate text-sm font-semibold text-white">
+                      {loggedInAs.displayName}
+                      {loggedInAs.username && (
+                        <span className="font-normal text-neutral-400"> @{loggedInAs.username}</span>
+                      )}
+                    </div>
+                  </div>
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={onLogout}
+                      className="shrink-0 rounded-lg border border-white/15 px-3 py-2 text-xs text-neutral-200 hover:bg-white/5"
+                    >
+                      Cerrar sesión
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-white">Quién habla ahora</h3>
-                  {activeMemberId && (
+                  <h3 className="text-sm font-semibold text-white">
+                    {loggedInAs ? 'Colegas del grupo' : 'Quién habla ahora'}
+                  </h3>
+                  {activeMemberId && !loggedInAs && (
                     <button
                       type="button"
                       onClick={() => onSelectMember(null)}
