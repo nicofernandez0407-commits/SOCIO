@@ -18,7 +18,7 @@ import {
   synthesizeSocioSpeech,
 } from '../gemini/client.ts';
 import { parseGeminiErrorInfo, SocioGeminiUnavailableError } from '../gemini/resilience.ts';
-import { SocioDatabase } from '../memory/database.ts';
+import type { SocioDatabase } from '../memory/database.ts';
 import {
   createSessionToken,
   extractBearerToken,
@@ -183,16 +183,6 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
   // la guarda en el dispositivo, así que no se vuelve a pedir al abrir SOCIO.
   // ---------------------------------------------------------------------------
   const LOGIN_SESSION_TTL_SEC = 30 * 86400;
-  const failedLogins = new Map<string, { count: number; until: number }>();
-  const tooManyAttempts = (key: string): boolean => {
-    const entry = failedLogins.get(key);
-    return Boolean(entry && entry.count >= 8 && entry.until > Date.now());
-  };
-  const noteFailedLogin = (key: string) => {
-    const entry = failedLogins.get(key);
-    const count = entry && entry.until > Date.now() ? entry.count + 1 : 1;
-    failedLogins.set(key, { count, until: Date.now() + 10 * 60_000 });
-  };
 
   const buildAuthResponse = (memberId: string, deviceId: unknown) => {
     const member = db.getMember(memberId);
@@ -205,68 +195,6 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
     });
     return { member, username: db.getUsernameForMember(member.id), session };
   };
-
-  router.post('/auth/register', async (req: AuthedRequest, res) => {
-    const { username, password, displayName, deviceId } = req.body || {};
-    if (typeof username !== 'string' || typeof password !== 'string') {
-      res.status(400).json({ error: 'Faltan el usuario o la contraseña.' });
-      return;
-    }
-    const normalized = SocioDatabase.normalizeUsername(username);
-    if (!SocioDatabase.isValidUsername(normalized)) {
-      res.status(400).json({
-        error: 'El usuario debe tener de 3 a 24 caracteres: letras, números, punto, guion o guion bajo.',
-      });
-      return;
-    }
-    if (password.length < 4 || password.length > 128) {
-      res.status(400).json({ error: 'La contraseña debe tener al menos 4 caracteres.' });
-      return;
-    }
-    // Make sure nobody on another server instance already took it
-    if (!db.getCredentialByUsername(normalized)) {
-      await db.refreshFromCloud().catch(() => {});
-    }
-    if (db.getCredentialByUsername(normalized)) {
-      res.status(409).json({ error: 'Ese usuario ya existe. Elige otro o entra con él.' });
-      return;
-    }
-    const name = typeof displayName === 'string' && displayName.trim() ? displayName.trim().slice(0, 40) : username.trim();
-    const member = db.registerUser({ username: normalized, password, displayName: name });
-    await db.flush();
-    res.status(201).json(buildAuthResponse(member.id, deviceId));
-  });
-
-  router.post('/auth/login', async (req: AuthedRequest, res) => {
-    const { username, password, deviceId } = req.body || {};
-    if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
-      res.status(400).json({ error: 'Escribe tu usuario y tu contraseña.' });
-      return;
-    }
-    const normalized = SocioDatabase.normalizeUsername(username);
-    const throttleKey = `${normalized}|${req.ip ?? ''}`;
-    if (tooManyAttempts(throttleKey)) {
-      res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos.' });
-      return;
-    }
-    let credential = db.getCredentialByUsername(normalized);
-    if (!credential) {
-      await db.refreshFromCloud().catch(() => {});
-      credential = db.getCredentialByUsername(normalized);
-    }
-    if (!credential || !SocioDatabase.verifyPassword(password, credential.passwordHash)) {
-      noteFailedLogin(throttleKey);
-      res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
-      return;
-    }
-    failedLogins.delete(throttleKey);
-    const payload = buildAuthResponse(credential.memberId, deviceId);
-    if (!payload) {
-      res.status(404).json({ error: 'Ese usuario ya no existe.' });
-      return;
-    }
-    res.json(payload);
-  });
 
   // Validates the saved session when the app opens and hands back a fresh 30-day token
   router.get('/auth/me', async (req: AuthedRequest, res) => {

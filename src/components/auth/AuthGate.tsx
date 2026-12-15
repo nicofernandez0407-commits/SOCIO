@@ -15,7 +15,6 @@ import {
  * Pantalla de entrada de SOCIO: la primera vez pregunta «¿Quién eres?» (un colega
  * del grupo, «Estamos en grupo» o alguien nuevo). La elección se guarda en el
  * dispositivo; la sesión dura 30 días y se renueva sola al abrir la app.
- * Sigue existiendo la entrada con usuario y contraseña para quien la tenga.
  */
 
 type AuthResponse = {
@@ -148,7 +147,7 @@ const WhoAreYouScreen: React.FC<{
   onGroup: () => void;
   checking: boolean;
 }> = ({ onLoggedIn, onGroup, checking }) => {
-  const [view, setView] = useState<'pick' | 'new' | 'password'>('pick');
+  const [view, setView] = useState<'pick' | 'new'>('pick');
   const [members, setMembers] = useState<MemberOption[] | null>(null);
   const [newName, setNewName] = useState('');
   const [newNick, setNewNick] = useState('');
@@ -206,10 +205,6 @@ const WhoAreYouScreen: React.FC<{
     }
   };
 
-  if (view === 'password') {
-    return <LoginScreen onLoggedIn={onLoggedIn} checking={checking} onBack={() => setView('pick')} />;
-  }
-
   return (
     <div className="flex h-[100dvh] w-full items-center justify-center bg-black p-4 text-white">
       {view === 'pick' ? (
@@ -255,18 +250,9 @@ const WhoAreYouScreen: React.FC<{
 
           {error && <p className="text-xs text-[#FF5A4E]">{error}</p>}
 
-          <div className="flex items-center justify-between text-xs">
-            <button type="button" onClick={() => setView('new')} className="text-[#FF7900] hover:underline">
-              Soy nuevo
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('password')}
-              className="text-neutral-400 hover:text-white"
-            >
-              Entrar con usuario y contraseña
-            </button>
-          </div>
+          <button type="button" onClick={() => setView('new')} className="text-xs text-[#FF7900] hover:underline">
+            Soy nuevo
+          </button>
         </div>
       ) : (
         <form onSubmit={createAndChoose} className={panelClass}>
@@ -306,167 +292,6 @@ const WhoAreYouScreen: React.FC<{
           </div>
         </form>
       )}
-    </div>
-  );
-};
-
-const LoginScreen: React.FC<{
-  onLoggedIn: (s: StoredAuthSession) => void;
-  checking: boolean;
-  onBack?: () => void;
-}> = ({ onLoggedIn, checking, onBack }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [username, setUsername] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [password, setPassword] = useState('');
-  const [password2, setPassword2] = useState('');
-  const [accessKey, setAccessKey] = useState('');
-  const [needsAccessKey, setNeedsAccessKey] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (busy) return;
-    setError(null);
-    if (mode === 'register' && password !== password2) {
-      setError('Las contraseñas no coinciden.');
-      return;
-    }
-    if (needsAccessKey && accessKey.trim()) {
-      setSocioAccessKey(accessKey.trim(), true);
-    }
-    setBusy(true);
-    try {
-      const res = await apiFetch(mode === 'login' ? '/api/auth/login' : '/api/auth/register', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          username: username.trim(),
-          password,
-          displayName: mode === 'register' ? displayName.trim() || username.trim() : undefined,
-          deviceId: getDeviceId(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (data?.accessKeyRequired) {
-          setNeedsAccessKey(true);
-          setError('Este SOCIO pide además la clave del grupo.');
-        } else {
-          setError(data?.error || 'No se ha podido entrar. Inténtalo otra vez.');
-        }
-        return;
-      }
-      const stored = toStored(data as AuthResponse);
-      saveAuthSession(stored);
-      onLoggedIn(stored);
-    } catch {
-      setError('Sin conexión con SOCIO. Revisa internet e inténtalo de nuevo.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const inputClass =
-    'w-full rounded-lg border border-white/15 bg-[#171717] px-3 py-2.5 text-sm text-white placeholder-neutral-500 focus:border-[#FF7900] focus:outline-none';
-
-  return (
-    <div className="flex h-[100dvh] w-full items-center justify-center bg-black p-4 text-white">
-      <form
-        onSubmit={submit}
-        className="w-full max-w-sm space-y-4 rounded-2xl border border-white/15 bg-[#0D0D0D] p-6 shadow-2xl"
-      >
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold">SOCIO</h1>
-          <p className="text-xs text-neutral-400">
-            {mode === 'login'
-              ? 'Entra con tu usuario. Solo te lo pedimos una vez en este dispositivo.'
-              : 'Créate un usuario. SOCIO se acordará de ti y tendrás tus recuerdos privados.'}
-          </p>
-        </div>
-
-        <div className="grid grid-cols-2 rounded-lg bg-[#171717] p-1 text-xs">
-          {(['login', 'register'] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => {
-                setMode(m);
-                setError(null);
-              }}
-              className={`rounded-md py-2 font-medium ${
-                mode === m ? 'bg-[#FF7900] text-[#080808]' : 'text-neutral-300'
-              }`}
-            >
-              {m === 'login' ? 'Entrar' : 'Crear usuario'}
-            </button>
-          ))}
-        </div>
-
-        <input
-          autoFocus
-          autoComplete="username"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          placeholder="Usuario"
-          className={inputClass}
-        />
-        {mode === 'register' && (
-          <input
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            placeholder="Cómo quieres que te llame SOCIO (opcional)"
-            className={inputClass}
-          />
-        )}
-        <input
-          type="password"
-          autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="Contraseña"
-          className={inputClass}
-        />
-        {mode === 'register' && (
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={password2}
-            onChange={(e) => setPassword2(e.target.value)}
-            placeholder="Repite la contraseña"
-            className={inputClass}
-          />
-        )}
-        {needsAccessKey && (
-          <input
-            type="password"
-            value={accessKey}
-            onChange={(e) => setAccessKey(e.target.value)}
-            placeholder="Clave del grupo"
-            className={inputClass}
-          />
-        )}
-
-        {error && <p className="text-xs text-[#FF5A4E]">{error}</p>}
-
-        {onBack && (
-          <button type="button" onClick={onBack} className="text-xs text-neutral-400 hover:text-white">
-            ← Volver a «¿Quién eres?»
-          </button>
-        )}
-
-        <button
-          type="submit"
-          disabled={busy || checking || !username.trim() || !password}
-          className="w-full rounded-lg bg-[#FF7900] py-2.5 text-sm font-semibold text-[#080808] disabled:opacity-50"
-        >
-          {busy ? 'Un momento...' : mode === 'login' ? 'Entrar' : 'Crear y entrar'}
-        </button>
-      </form>
     </div>
   );
 };

@@ -1,4 +1,4 @@
-// Login de usuarios: crear cuenta, entrar, sesión persistente y tablas de Supabase.
+// «¿Quién eres?»: sesión persistente por colega y tablas de Supabase.
 import assert from 'node:assert/strict';
 import express from 'express';
 import http from 'node:http';
@@ -22,59 +22,35 @@ async function startServer(db: SocioDatabase) {
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    return { status: res.status, data: (await res.json()) as any };
+    const text = await res.text();
+    let data: any = null;
+    try { data = JSON.parse(text); } catch { data = text; }
+    return { status: res.status, data };
   };
   return { call, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-test('crear usuario, entrar y recuperar la sesión guardada', async () => {
+test('«¿Quién eres?»: elegir colega da una sesión que se renueva', async () => {
   const db = new SocioDatabase(':memory:', { supabaseClient: null });
+  const member = db.createMember({ displayName: 'Dani', nickname: 'Txino' });
   const srv = await startServer(db);
   try {
-    const reg = await srv.call('/auth/register', { username: 'Tester1', password: 'clave123', displayName: 'Tester Uno' });
-    assert.equal(reg.status, 201);
-    assert.equal(reg.data.username, 'tester1');
-    assert.equal(reg.data.member.displayName, 'Tester Uno');
-    assert.ok(reg.data.session.token);
+    const picked = await srv.call('/session', { memberId: member.id, deviceId: 'web_test' });
+    assert.equal(picked.status, 200);
+    assert.ok(picked.data.session.token);
 
-    const dup = await srv.call('/auth/register', { username: 'tester1', password: 'otra1234' });
-    assert.equal(dup.status, 409);
-
-    const bad = await srv.call('/auth/login', { username: 'tester1', password: 'mala' });
-    assert.equal(bad.status, 401);
-
-    const ok = await srv.call('/auth/login', { username: 'TESTER1', password: 'clave123' });
-    assert.equal(ok.status, 200);
-    assert.equal(ok.data.member.id, reg.data.member.id);
-
-    const me = await srv.call('/auth/me', undefined, ok.data.session.token);
+    const me = await srv.call('/auth/me', undefined, picked.data.session.token);
     assert.equal(me.status, 200);
-    assert.equal(me.data.member.id, reg.data.member.id);
+    assert.equal(me.data.member.displayName, 'Dani');
+    assert.ok(Date.parse(me.data.session.expiresAt) > Date.now() + 20 * 86400_000);
 
-    const noSession = await srv.call('/auth/me');
-    assert.equal(noSession.status, 401);
-
+    assert.equal((await srv.call('/auth/me')).status, 401);
     const forged = await srv.call('/auth/me', undefined, 'a.b.c');
     assert.equal(forged.status, 401);
     assert.equal(forged.data.sessionInvalid, true);
 
-    // The password is never stored in clear text nor exposed in the members list
-    const row = db.getCredentialByUsername('tester1')!;
-    assert.ok(row.passwordHash.startsWith('scrypt$'));
-    const members = await srv.call('/members');
-    assert.ok(!JSON.stringify(members.data).includes('scrypt$'));
-  } finally {
-    await srv.close();
-  }
-});
-
-test('valida el formato del usuario y la contraseña', async () => {
-  const db = new SocioDatabase(':memory:', { supabaseClient: null });
-  const srv = await startServer(db);
-  try {
-    assert.equal((await srv.call('/auth/register', { username: 'a', password: 'clave123' })).status, 400);
-    assert.equal((await srv.call('/auth/register', { username: 'con espacio', password: 'clave123' })).status, 400);
-    assert.equal((await srv.call('/auth/register', { username: 'pepe', password: '12' })).status, 400);
+    // No more password login
+    assert.equal((await srv.call('/auth/login', { username: 'dani', password: 'x' })).status, 404);
   } finally {
     await srv.close();
   }

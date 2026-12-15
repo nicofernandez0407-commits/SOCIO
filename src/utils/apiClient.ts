@@ -156,7 +156,7 @@ export function onSessionExpired(listener: () => void): () => void {
   };
 }
 
-const PUBLIC_AUTH_PATHS = ['/api/auth/login', '/api/auth/register'];
+const PUBLIC_AUTH_PATHS: string[] = [];
 
 export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers ?? undefined);
