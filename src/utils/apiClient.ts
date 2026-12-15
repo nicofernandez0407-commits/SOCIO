@@ -112,14 +112,36 @@ export function saveAuthSession(session: StoredAuthSession): void {
   try {
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
     localStorage.setItem(ACTIVE_MEMBER_KEY, session.memberId);
+    localStorage.removeItem(GROUP_MODE_KEY);
   } catch {
     // Storage unavailable: the session lives in memory until the tab closes
+  }
+}
+
+// «Estamos en grupo»: nadie en concreto habla, se usa la memoria colectiva.
+const GROUP_MODE_KEY = 'socio_group_mode';
+
+export function isGroupMode(): boolean {
+  try {
+    return localStorage.getItem(GROUP_MODE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setGroupMode(): void {
+  clearAuthSession();
+  try {
+    localStorage.setItem(GROUP_MODE_KEY, '1');
+  } catch {
+    // ignore
   }
 }
 
 export function clearAuthSession(): void {
   authSession = null;
   try {
+    localStorage.removeItem(GROUP_MODE_KEY);
     localStorage.removeItem(AUTH_STORAGE_KEY);
     localStorage.removeItem(ACTIVE_MEMBER_KEY);
   } catch {
