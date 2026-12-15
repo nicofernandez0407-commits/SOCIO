@@ -16,6 +16,7 @@ import {
   type VoiceConfigState,
 } from '../shared/types.ts';
 import { FaceAnimationEngine } from './components/avatar/FaceAnimationEngine.tsx';
+import { detectIntent } from '../shared/intentRouter.ts';
 import {
   type DegradedSpeechBubbleData,
   resolveSpeechBubbleVisibility,
@@ -840,6 +841,10 @@ export default function App() {
           }
         } else if (msg.type === 'input_transcript') {
           suppressAudioTurnRef.current = false;
+          if (typeof msg.full === 'string' && msg.full.trim().length > 6) {
+            const guess = detectIntent(msg.full);
+            if (guess.confidence >= 0.6) setExpression(guess.anticipation.expression);
+          }
           lastVoiceOrTurnMsRef.current = Date.now();
           proactiveCountInStretchRef.current = 0;
           hasTurnInCurrentSessionRef.current = true;
@@ -947,14 +952,14 @@ export default function App() {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (isPlayingAudioRef.current || vadActiveRef.current || sendingText) return;
-      if (proactiveCountInStretchRef.current >= 2) return;
+      if (proactiveCountInStretchRef.current >= 3) return;
 
       const silentMs = Date.now() - lastVoiceOrTurnMsRef.current;
       const isInitialGreetingWindow =
         proactiveCountInStretchRef.current === 0 && !hasTurnInCurrentSessionRef.current;
       const thresholdMs = isInitialGreetingWindow
         ? 4500
-        : Math.max(14000, 29000 - personality.initiativeLevel * 1400);
+        : Math.max(9000, 24000 - personality.initiativeLevel * 1500);
 
       if (silentMs >= thresholdMs) {
         const reason = proactiveCountInStretchRef.current === 0 ? 'greeting' : 'lull';
@@ -1061,8 +1066,10 @@ export default function App() {
     audioSyncRef.current?.interruptPlayback();
     setSendingText(true);
     setBehaviorState('THINKING');
-    setExpression('pensando');
-    setExplicitGaze('up');
+    // Anticipación: la cara reacciona al instante según la intención del mensaje.
+    const anticipation = detectIntent(trimmed).anticipation;
+    setExpression(anticipation.expression);
+    setExplicitGaze(anticipation.gaze);
     setErrorBanner(null);
 
     try {
