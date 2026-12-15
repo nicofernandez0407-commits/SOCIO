@@ -413,6 +413,31 @@ export class SocioDatabase {
         );
       }
 
+      const upsertCredential = this.db.prepare(
+        `INSERT INTO member_credentials (member_id, username, password_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(member_id) DO UPDATE SET
+           username = excluded.username,
+           password_hash = excluded.password_hash,
+           updated_at = excluded.updated_at`
+      );
+      const memberExists = this.db.prepare('SELECT 1 FROM members WHERE id = ?');
+      const usernameOwner = this.db.prepare('SELECT member_id FROM member_credentials WHERE username = ?');
+      for (const c of snapshot.member_credentials ?? []) {
+        if (isProtected('member_credentials', c.member_id)) continue;
+        if (!memberExists.get(String(c.member_id))) continue;
+        // A username already taken locally by another (unsynced) member must not break hydration
+        const owner = usernameOwner.get(String(c.username)) as { member_id: string } | undefined;
+        if (owner && owner.member_id !== String(c.member_id)) continue;
+        upsertCredential.run(
+          String(c.member_id),
+          String(c.username),
+          String(c.password_hash),
+          toIsoString(c.created_at),
+          toIsoString(c.updated_at)
+        );
+      }
+
       const upsertDevice = this.db.prepare(
         `INSERT INTO devices (id, group_id, name, kind, firmware_version, last_seen_at, is_active_audio_output, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -914,6 +939,15 @@ export class SocioDatabase {
         created_at TEXT NOT NULL
       );
 
+      -- 18b. member_credentials (usuario + contraseña de cada colega para el login)
+      CREATE TABLE IF NOT EXISTS member_credentials (
+        member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
       -- 19. sync_queue (Durable outbox for Supabase cloud synchronization & backoff retries)
       CREATE TABLE IF NOT EXISTS sync_queue (
         id TEXT PRIMARY KEY,
@@ -1155,6 +1189,112 @@ export class SocioDatabase {
 
     this.logEvent('member_created', { displayName, nickname }, id);
     return this.getMember(id)!;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Usuarios (login): cada colega puede tener usuario + contraseña.
+  // ---------------------------------------------------------------------------
+  public static normalizeUsername(raw: string): string {
+    return raw.trim().toLowerCase();
+  }
+
+  public static isValidUsername(username: string): boolean {
+    return /^[a-z0-9._-]{3,24}$/.test(username);
+  }
+
+  public static hashPassword(password: string): string {
+    const salt = crypto.randomBytes(16);
+    const hash = crypto.scryptSync(password, salt, 32);
+    return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
+  }
+
+  public static verifyPassword(password: string, stored: string): boolean {
+    const [algo, saltHex, hashHex] = stored.split('$');
+    if (algo !== 'scrypt' || !saltHex || !hashHex) return false;
+    const expected = Buffer.from(hashHex, 'hex');
+    const actual = crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  }
+
+  public getCredentialByUsername(
+    username: string
+  ): { memberId: string; username: string; passwordHash: string } | null {
+    const row = this.db
+      .prepare(
+        `SELECT c.member_id, c.username, c.password_hash
+         FROM member_credentials c
+         JOIN members m ON m.id = c.member_id
+         WHERE c.username = ? AND m.status = 'active'`
+      )
+      .get(SocioDatabase.normalizeUsername(username)) as
+      | { member_id: string; username: string; password_hash: string }
+      | undefined;
+    if (!row) return null;
+    return { memberId: row.member_id, username: row.username, passwordHash: row.password_hash };
+  }
+
+  public getUsernameForMember(memberId: string): string | null {
+    const row = this.db
+      .prepare('SELECT username FROM member_credentials WHERE member_id = ?')
+      .get(memberId) as { username: string } | undefined;
+    return row?.username ?? null;
+  }
+
+  /** Re-reads Supabase so a user created on another server instance can log in right away. */
+  public async refreshFromCloud(): Promise<void> {
+    if (!this.supabase) return;
+    await this.initCloudSync();
+  }
+
+  public setMemberCredentials(memberId: string, username: string, password: string): void {
+    const now = new Date().toISOString();
+    const normalized = SocioDatabase.normalizeUsername(username);
+    const passwordHash = SocioDatabase.hashPassword(password);
+    const existing = this.db
+      .prepare('SELECT created_at FROM member_credentials WHERE member_id = ?')
+      .get(memberId) as { created_at: string } | undefined;
+    const createdAt = existing?.created_at ?? now;
+    this.db
+      .prepare(
+        `INSERT INTO member_credentials (member_id, username, password_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(member_id) DO UPDATE SET
+           username = excluded.username,
+           password_hash = excluded.password_hash,
+           updated_at = excluded.updated_at`
+      )
+      .run(memberId, normalized, passwordHash, createdAt, now);
+
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:member_credentials:${memberId}:${now}`,
+      opName: 'setMemberCredentials',
+      tableName: 'member_credentials',
+      operation: 'upsert',
+      conflictCol: 'member_id',
+      payload: {
+        member_id: memberId,
+        username: normalized,
+        password_hash: passwordHash,
+        created_at: createdAt,
+        updated_at: now,
+      },
+    });
+  }
+
+  public registerUser(input: {
+    username: string;
+    password: string;
+    displayName?: string;
+    role?: 'member' | 'admin';
+  }): MemberProfile {
+    const username = SocioDatabase.normalizeUsername(input.username);
+    const displayName = (input.displayName || input.username).trim();
+    const tx = this.db.transaction(() => {
+      const member = this.createMember({ displayName, nickname: displayName, role: input.role || 'member' });
+      this.setMemberCredentials(member.id, username, input.password);
+      return member;
+    });
+    return tx();
   }
 
   public removeMember(memberId: string): boolean {

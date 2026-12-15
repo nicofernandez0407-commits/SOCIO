@@ -18,6 +18,13 @@ function getSessionSigningSecret(): string {
   if (configured && configured !== DEFAULT_INSECURE_SECRET && configured.length >= 16) {
     return configured;
   }
+  // Serverless (Vercel) runs several instances: a per-instance random secret would log
+  // people out at random. Derive a stable one from the Supabase server key when present.
+  const supabaseKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_KEY?.trim();
+  if (supabaseKey) {
+    return crypto.createHash('sha256').update(`socio-session:${supabaseKey}`).digest('hex');
+  }
   return EPHEMERAL_SESSION_SECRET;
 }
 
