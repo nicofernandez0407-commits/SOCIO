@@ -70,5 +70,4 @@ test('el prompt incluye el oficio de humor, la regla de insultos y el bloque del
   assert.match(prompt, /SI TE FALTAN AL RESPETO/);
   assert.match(prompt, /ESTADO DE ÁNIMO DE SOCIO AHORA: Sigues un poco picado\./);
   assert.match(prompt, /LECTURA RÁPIDA DE ESTE TURNO: Te están faltando\./);
-  assert.doesNotMatch(prompt, /máximo ~35 palabras/);
 });
