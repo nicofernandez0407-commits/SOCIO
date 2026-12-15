@@ -17,6 +17,8 @@ import type {
 import { AnimationLearningEngine } from '../../../src/engine/AssetLibraryManager.ts';
 import { validateSafeSvg } from '../../../src/engine/ObjectEngine.ts';
 import type { SocioDatabase } from '../memory/database.ts';
+import { detectIntent, type SocioIntent } from '../../../shared/intentRouter.ts';
+import { computeMood, describeMoodForPrompt, type SocioMoodLabel } from '../personality/moodEngine.ts';
 import {
   buildSocioSystemInstruction,
   MASTER_VOCAL_INSTRUCTION,
@@ -595,7 +597,14 @@ export async function generateSocioTextTurn(params: {
     ...params.db.getRecentMessages(convId, 11),
     { sender: 'user' as const, text: params.userText },
   ];
-  const register = params.register || voiceConfig.register || 'normal';
+  // Detector de intención instantáneo + ánimo derivado del historial (personalidad canalla v3).
+  const turnIntent = detectIntent(params.userText);
+  const mood = computeMood(params.db.getRecentMessages(convId, 60));
+  const register =
+    params.register ||
+    (turnIntent.confidence >= 0.6 ? turnIntent.anticipation.register : null) ||
+    voiceConfig.register ||
+    'normal';
   const systemInstruction = buildSocioSystemInstruction({
     personality,
     activeMember,
@@ -603,6 +612,8 @@ export async function generateSocioTextTurn(params: {
     retrievedMemories,
     register,
     channel: 'web',
+    moodLine: describeMoodForPrompt(mood),
+    turnHint: turnIntent.promptHint,
   });
 
   const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = recent.map((m) => ({
@@ -817,6 +828,12 @@ export async function generateSocioTextTurn(params: {
     register: finalRegister,
     characterAction: seriousMode ? null : (uiStateOut.characterAction ?? null),
     libraryUpdated: Boolean(uiStateOut.libraryUpdated),
+    // Campos opcionales (personalidad v3): la UI y la ESP32 pueden usarlos si existen.
+    ...({ intent: turnIntent.intent, mood: mood.label, idleExpression: mood.idleExpression } as Partial<{
+      intent: SocioIntent;
+      mood: SocioMoodLabel;
+      idleExpression: SocioExpression;
+    }>),
     memoriesUsed: retrievedMemories.map((m) => ({ id: m.id, title: m.title, scope: m.scope })),
     modelUsed,
     fallbackUsed,
