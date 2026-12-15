@@ -614,6 +614,12 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
       live.smoking = nextSmokingFrame.active;
       live.screenOff = !!p.smokingConfig.screenOff;
       live.powerSave = isPowerSaveTick;
+      live.handPose = eventOut.handPose;
+      live.objectState = eventOut.objectState;
+      live.smokingFrame = nextSmokingFrame;
+      live.faceShakeX = eventOut.faceShakeX;
+      live.faceShakeY = eventOut.faceShakeY;
+      live.eventId = eventOut.active ? eventOut.eventId : null;
 
       if (now - lastDrawTime >= minDrawInterval) {
         lastDrawTime = now;

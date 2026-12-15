@@ -3,7 +3,12 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { SocioBehaviorState } from '../../../shared/types.ts';
 import type { FaceMorphPose } from '../../engine/ExpressionManager.ts';
+import type { HandPoseState } from '../../engine/HandEngine.ts';
+import type { ActiveObjectRenderState } from '../../engine/CharacterEventsEngine.ts';
+import type { SmokingRenderFrame } from '../../engine/smoking/SmokingSequenceManager.ts';
+import { computeMouthAnchor } from '../avatar/CigaretteRenderer.tsx';
 import { drawFaceToCanvas } from './faceCanvas.ts';
+import { createSocioProps } from './socioProps.ts';
 
 /**
  * SOCIO 3D: glossy black designer-toy robot (big round head, floating egg body,
@@ -12,6 +17,8 @@ import { drawFaceToCanvas } from './faceCanvas.ts';
  */
 
 const ORANGE = new THREE.Color('#ff7900');
+const UP = new THREE.Vector3(0, 1, 0);
+const WISP = 8;
 const FACE_TEX_SIZE = 512;
 const FACE_SPAN = 1.95; // head units covered by the 466px face box
 const FACE_CENTER_Y = -0.06;
@@ -25,6 +32,16 @@ export interface SocioFrameInput {
   isMicActive: boolean;
   smoking: boolean;
   screenOff: boolean;
+  /** Hand pose from the shared HandEngine (same one the 2D face uses), or null. */
+  handPose?: HandPoseState | null;
+  /** Prop/effect state from CharacterEventsEngine (beer, coffee, glasses, confetti...). */
+  objectState?: ActiveObjectRenderState | null;
+  /** Full smoking sequence frame (slide-in, ember, real smoke particles), or null. */
+  smokingFrame?: SmokingRenderFrame | null;
+  faceShakeX?: number;
+  faceShakeY?: number;
+  /** Active character event, if any (used for small body accents such as the sneeze jolt). */
+  eventId?: string | null;
 }
 
 export interface SocioRobotScene {
@@ -60,7 +77,25 @@ function handTargets(state: SocioBehaviorState, t: number, talk: number, smoking
       l.x = -0.55; l.y = -0.05; l.z = 0.95; l.rz = -1.2; l.rx = 0.6;
       break;
     case 'SURPRISED':
+    case 'EVENT_INTERRUPT':
       l.x = -1.3; l.y = 0.05; l.rz = -1.4; r.x = 1.3; r.y = 0.05; r.rz = 1.4;
+      break;
+    case 'LISTENING':
+      // attentive: hands a bit forward and up, like leaning in to hear
+      l.x = -0.95; l.y = -0.5; l.z = 0.45; l.rz = -0.6;
+      r.x = 0.95; r.y = -0.5; r.z = 0.45; r.rz = 0.6;
+      break;
+    case 'TEASING':
+      // chulería: right hand on the hip, left one relaxed
+      r.x = 0.98; r.y = -0.98; r.z = 0.2; r.rz = 2.3;
+      l.y += Math.sin(t * 2.4) * 0.04;
+      break;
+    case 'ERROR':
+    case 'OFFLINE':
+      l.y = -0.86; r.y = -0.86; l.x = -0.98; r.x = 0.98; l.rz = -0.1; r.rz = 0.1;
+      break;
+    case 'RECONNECTING':
+      r.x = 1.08; r.y = 0.7; r.z = 0.45; r.rz = 2.4; // hand at the side of the head, 'one sec...'
       break;
     case 'SLEEPING':
     case 'REST_MODE':
@@ -73,9 +108,7 @@ function handTargets(state: SocioBehaviorState, t: number, talk: number, smoking
     default:
       break;
   }
-  if (smoking) {
-    r.x = 1.02; r.y = -0.05; r.z = 0.55; r.rz = 1.2; r.rx = 0.3;
-  }
+  void smoking;
   return [l, r];
 }
 
@@ -170,6 +203,19 @@ export function createSocioRobotScene(): SocioRobotScene {
   head.add(face);
   disposables.push(headGeo, faceGeo, faceTex, faceMat);
 
+  /** 466px face-box point -> head-local point on (or `lift` units out of) the head surface. */
+  function headPoint(x: number, y: number, lift: number, out: THREE.Vector3): THREE.Vector3 {
+    const hx = (x / 466 - 0.5) * FACE_SPAN;
+    let hy = FACE_CENTER_Y + (0.5 - y / 466) * FACE_SPAN;
+    const nx = hx / 1.15;
+    // the jaw is flattened below -0.45, undo that for the surface depth lookup
+    const ny = hy < -0.45 ? (-0.45 + (hy + 0.45) / 0.6) / 0.97 : hy / 0.97;
+    const r2 = nx * nx + ny * ny;
+    const z = r2 < 1 ? Math.sqrt(1 - r2) : 0;
+    hy = Math.max(-1.2, Math.min(1.4, hy));
+    return out.set(hx, hy, z + lift);
+  }
+
   // ---- egg body ----
   const bodyGeo = new THREE.SphereGeometry(1, 96, 72);
   {
@@ -217,7 +263,37 @@ export function createSocioRobotScene(): SocioRobotScene {
     }
     if (off) return;
     chestCtx.fillStyle = '#ff7900';
-    if (state === 'SLEEPING') {
+    if (state === 'THINKING') {
+      for (let i = 0; i < 3; i++) {
+        const ph = 0.5 + 0.5 * Math.sin(t * 5 - i * 0.9);
+        chestCtx.globalAlpha = 0.35 + 0.65 * ph;
+        chestCtx.beginPath();
+        chestCtx.arc(w / 2 - 40 + i * 40, h / 2 - ph * 8, 11, 0, Math.PI * 2);
+        chestCtx.fill();
+      }
+      chestCtx.globalAlpha = 1;
+      return;
+    }
+    if (state === 'RECONNECTING') {
+      chestCtx.strokeStyle = '#ff7900';
+      chestCtx.lineWidth = 10;
+      chestCtx.lineCap = 'round';
+      chestCtx.beginPath();
+      chestCtx.arc(w / 2, h / 2, 34, t * 5, t * 5 + Math.PI * 1.4);
+      chestCtx.stroke();
+      return;
+    }
+    if (state === 'ERROR' || state === 'OFFLINE') {
+      const blink = state === 'ERROR' ? (Math.sin(t * 6) > -0.2 ? 1 : 0.25) : 0.45;
+      chestCtx.globalAlpha = blink;
+      chestCtx.font = '900 92px system-ui, sans-serif';
+      chestCtx.textAlign = 'center';
+      chestCtx.textBaseline = 'middle';
+      chestCtx.fillText(state === 'ERROR' ? '!' : '×', w / 2, h / 2 + 4);
+      chestCtx.globalAlpha = 1;
+      return;
+    }
+    if (state === 'SLEEPING' || state === 'REST_MODE') {
       const a = 0.35 + 0.35 * (0.5 + 0.5 * Math.sin(t * 1.2));
       chestCtx.globalAlpha = a;
       chestCtx.fillRect(35, h / 2 - 2, w - 70, 4);
@@ -264,13 +340,13 @@ export function createSocioRobotScene(): SocioRobotScene {
   const tip = new THREE.Mesh(tipGeo, tipMat);
   tip.position.y = 0.24;
   cig.add(paper, filter, tip);
-  cig.position.set(0.95, 0.12, 0.72);
-  cig.rotation.set(0.2, 0, -1.0);
+  // pivot at the filter end so it can sit in the mouth corner
+  cig.children.forEach((c) => (c.position.y += 0.34));
   cig.visible = false;
-  bot.add(cig);
+  head.add(cig);
   const ember = new THREE.PointLight('#ff6a00', 0, 2.5, 2);
-  ember.position.set(1.1, 0.35, 0.8);
-  bot.add(ember);
+  ember.position.set(0, 0.6, 0);
+  cig.add(ember);
   disposables.push(paperGeo, filterGeo, tipGeo, tipMat, paper.material as THREE.Material);
 
   const smokeCanvas = document.createElement('canvas');
@@ -278,8 +354,8 @@ export function createSocioRobotScene(): SocioRobotScene {
   {
     const g = smokeCanvas.getContext('2d')!;
     const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gr.addColorStop(0, 'rgba(190,185,180,0.6)');
-    gr.addColorStop(1, 'rgba(190,185,180,0)');
+    gr.addColorStop(0, 'rgba(225,222,218,0.75)');
+    gr.addColorStop(1, 'rgba(225,222,218,0)');
     g.fillStyle = gr;
     g.fillRect(0, 0, 64, 64);
   }
@@ -293,6 +369,9 @@ export function createSocioRobotScene(): SocioRobotScene {
     disposables.push(sp.material);
   }
   disposables.push(smokeTex);
+
+  const props = createSocioProps({ head, scene, orangeMat, headPoint });
+  disposables.push(props);
 
   // ---- soft floating shadow ----
   const shadowCanvas = document.createElement('canvas');
@@ -319,33 +398,59 @@ export function createSocioRobotScene(): SocioRobotScene {
   let boopT = 0;
   let headYaw = 0, headPitch = 0, headRoll = 0, bob = 0, talkSmooth = 0, sleepK = 0;
   let lastChestDraw = -1;
+  let hopT = 0, lean = 0, shakeK = 0, slump = 0, dimK = 0;
+  let prevState: SocioBehaviorState | null = null;
+  let cigSlide = 0;
+  const v3 = new THREE.Vector3();
+  const v3b = new THREE.Vector3();
 
   function frame(input: SocioFrameInput, dtRaw: number) {
     const dt = Math.min(0.05, Math.max(0.001, dtRaw));
     t += dt;
     const { pose, behaviorState } = input;
     const sleeping = behaviorState === 'SLEEPING' || behaviorState === 'REST_MODE';
+    const down = behaviorState === 'OFFLINE' || behaviorState === 'ERROR';
     sleepK = lerp(sleepK, sleeping ? 1 : 0, 1 - Math.exp(-dt * 2));
+    slump = lerp(slump, down ? 1 : 0, 1 - Math.exp(-dt * 3));
+    dimK = lerp(dimK, behaviorState === 'OFFLINE' ? 1 : 0, 1 - Math.exp(-dt * 3));
     const talk = input.isPlayingAudio ? input.mouthOpenness : 0;
     talkSmooth = lerp(talkSmooth, talk, 1 - Math.exp(-dt * 12));
 
+    // one-shot hops when something surprising / joyful starts
+    if (behaviorState !== prevState) {
+      // sneeze/hiccup build up first, their jolt comes from the face shake below
+      const buildUp = input.eventId === 'sneeze' || input.eventId === 'hiccup';
+      if ((behaviorState === 'SURPRISED' && !buildUp) || behaviorState === 'EVENT_INTERRUPT') hopT = 1;
+      else if (behaviorState === 'CELEBRATING') hopT = 0.8;
+      prevState = behaviorState;
+    }
+    hopT = Math.max(0, hopT - dt * 2.8);
+    const hop = Math.sin((1 - hopT) * Math.PI) * (hopT > 0 ? 1 : 0);
+
     // face texture from the live spring pose
     drawFaceToCanvas(faceCtx, pose, {
-      blush: input.screenOff ? 0 : 0.85,
-      brightness: input.screenOff ? 0 : 1 - sleepK * 0.35,
+      blush: input.screenOff ? 0 : 0.85 * (1 - dimK * 0.7),
+      brightness: input.screenOff ? 0 : (1 - sleepK * 0.35) * (1 - dimK * 0.45),
     });
     faceTex.needsUpdate = true;
 
-    // float + breathe (slower and lower while sleeping)
-    const floatAmp = lerp(0.07, 0.025, sleepK);
-    const floatSpeed = lerp(1.6, 0.7, sleepK);
+    // float + breathe (slower and lower while sleeping or offline)
+    const floatAmp = lerp(lerp(0.07, 0.025, sleepK), 0.015, slump);
+    const floatSpeed = lerp(1.6, 0.7, Math.max(sleepK, slump));
     boopT = Math.max(0, boopT - dt * 2.6);
     const boop = Math.sin(boopT * Math.PI) * boopT;
-    bot.position.y = 0.12 + Math.sin(t * floatSpeed) * floatAmp - sleepK * 0.12 - boop * 0.08;
+    const laughing = behaviorState === 'LAUGHING';
+    shakeK = lerp(shakeK, laughing ? 1 : behaviorState === 'CELEBRATING' ? 0.6 : 0, 1 - Math.exp(-dt * 6));
+    const laughBounce = Math.abs(Math.sin(t * 11)) * 0.06 * shakeK;
+    const shakeY = input.faceShakeY ?? 0;
+    const shakeX = input.faceShakeX ?? 0;
+    bot.position.x = shakeX * 0.006;
+    bot.position.y = -shakeY * 0.012 + 0.12 + Math.sin(t * floatSpeed) * floatAmp - sleepK * 0.12 - slump * 0.16 - boop * 0.08 + hop * 0.22 + laughBounce;
     const breathe = 1 + Math.sin(t * floatSpeed * 1.3) * 0.012;
-    body.scale.set(1 + boop * 0.08, breathe - boop * 0.1, 1 + boop * 0.08);
+    const squashHop = hopT > 0.75 ? (hopT - 0.75) * 0.5 : 0; // tiny anticipation squash
+    body.scale.set(1 + boop * 0.08 + squashHop, breathe - boop * 0.1 - squashHop + laughBounce * 0.6, 1 + boop * 0.08 + squashHop);
     head.scale.set(1 + boop * 0.06, 1 - boop * 0.08, 1 + boop * 0.06);
-    const sh = 1 - (bot.position.y - 0.12) * 1.2;
+    const sh = Math.max(0.4, 1 - (bot.position.y - 0.12) * 1.2);
     shadow.scale.set(sh, sh, sh);
     (shadow.material as THREE.MeshBasicMaterial).opacity = 0.9 * sh;
 
@@ -354,47 +459,133 @@ export function createSocioRobotScene(): SocioRobotScene {
     const gazeY = (pose.leftEye.offsetY + pose.rightEye.offsetY) / 2;
     const tilt = (pose.leftEye.tiltDeg + pose.rightEye.tiltDeg) / 2 + pose.mouth.tiltDeg;
     const k = 1 - Math.exp(-dt * 6);
+    const listening = behaviorState === 'LISTENING';
+    const teasing = behaviorState === 'TEASING';
     headYaw = lerp(headYaw, gazeX * 0.014, k);
-    headPitch = lerp(headPitch, gazeY * 0.01 + sleepK * 0.18, k);
-    headRoll = lerp(headRoll, -tilt * 0.008 + pose.mouth.asymmetry * 0.003 + sleepK * 0.12, k);
+    headPitch = lerp(headPitch, gazeY * 0.01 + sleepK * 0.18 + slump * 0.22, k);
+    headRoll = lerp(
+      headRoll,
+      -tilt * 0.008 + pose.mouth.asymmetry * 0.003 + sleepK * 0.12 + (listening ? 0.1 : 0) + (teasing ? -0.06 : 0) + slump * 0.08,
+      k
+    );
     bob = lerp(bob, talkSmooth * 0.05, 1 - Math.exp(-dt * 18));
-    head.rotation.set(headPitch + Math.sin(t * 7) * talkSmooth * 0.03, headYaw, headRoll);
-    head.position.y = 0.55 + bob;
-    bot.rotation.y = headYaw * 0.35 + Math.sin(t * 0.5) * 0.04;
+    const glitch = behaviorState === 'ERROR' && Math.sin(t * 3.1) > 0.92 ? Math.sin(t * 90) * 0.04 : 0;
+    head.rotation.set(
+      headPitch + Math.sin(t * 7) * talkSmooth * 0.03 + Math.sin(t * 22) * 0.025 * shakeK + (input.eventId === 'sneeze' ? Math.hypot(shakeX, shakeY) * 0.025 : 0),
+      headYaw,
+      headRoll + glitch
+    );
+    head.position.set(
+      (input.faceShakeX ?? 0) * 0.004 + glitch * 0.5,
+      0.55 + bob - (input.faceShakeY ?? 0) * 0.004,
+      0
+    );
+    lean = lerp(lean, listening ? 0.1 : behaviorState === 'THINKING' ? -0.03 : 0, 1 - Math.exp(-dt * 4));
+    bot.rotation.set(lean + slump * 0.06, headYaw * 0.35 + Math.sin(t * 0.5) * 0.04, teasing ? Math.sin(t * 1.6) * 0.035 : 0);
+    head.updateMatrix();
 
-    // hands
-    const [tl, tr] = handTargets(behaviorState, t, talkSmooth, input.smoking);
-    const hk = 1 - Math.exp(-dt * 7);
-    for (const [h, tgt] of [[hands[0], tl], [hands[1], tr]] as const) {
+    // hands: event/smoking hand from the shared HandEngine wins over the state pose
+    const [tl, tr] = handTargets(behaviorState, t, talkSmooth, false);
+    const hp = input.handPose && input.handPose.visible && input.handPose.opacity > 0.05 ? input.handPose : null;
+    const driven: [boolean, boolean] = [false, false];
+    if (hp) {
+      const idx = hp.mirror ? 0 : 1;
+      const side = idx === 0 ? -1 : 1;
+      const tgt = idx === 0 ? tl : tr;
+      const rot = (-hp.rotationDeg * Math.PI) / 180;
+      if (hp.grip === 'clap') {
+        const off = Math.max(0.05, ((hp.x - 233) / 466) * FACE_SPAN * 1.3);
+        tl.x = -off; tr.x = off; tl.y = tr.y = -0.26; tl.z = tr.z = 1.12;
+        tl.rz = -1.45 - rot * 0.6; tr.rz = 1.45 + rot * 0.6; tl.rx = tr.rx = 0;
+        driven[0] = driven[1] = true;
+      } else {
+        headPoint(hp.x, hp.y, 0.3, v3).applyMatrix4(head.matrix);
+        let { x, y, z } = v3;
+        if (hp.grip === 'wave') { x = side * Math.max(Math.abs(x) + 0.55, 1.4); y += 0.55; z = 0.5; }
+        else if (hp.grip === 'toast') { x += side * 0.5; y += 0.3; z = 0.8; } // stays with the raised bottle
+        else if (hp.grip === 'cigar') { x += side * 0.5; y -= 0.34; z = Math.max(z, 0.9); } // hold it by the side, never over the mouth
+        else if (hp.grip === 'scratch') { x = side * Math.max(Math.abs(x), 1.02); z = 0.55; }
+        else if (hp.grip === 'glasses') { x = side * Math.max(Math.abs(x), 1.12); z = 0.55; }
+        tgt.x = x; tgt.y = y; tgt.z = Math.max(0.35, z);
+        tgt.rz = side * 0.35 + rot * (hp.grip === 'wave' ? 1.8 : 0.8) + (hp.grip === 'wave' ? side * 0.6 : 0);
+        tgt.rx = hp.grip === 'cigar' ? 0.2 : 0;
+        driven[idx] = true;
+      }
+    } else if (input.smoking) {
+      // legacy fallback (no hand pose): hold the cigarette by the face
+      tr.x = 1.02; tr.y = -0.05; tr.z = 0.55; tr.rz = 1.2; tr.rx = 0.3;
+    }
+    for (let i = 0; i < 2; i++) {
+      const h = hands[i];
+      const tgt = i === 0 ? tl : tr;
+      const hk = 1 - Math.exp(-dt * (driven[i] ? 14 : 7));
       h.position.set(lerp(h.position.x, tgt.x, hk), lerp(h.position.y, tgt.y, hk), lerp(h.position.z, tgt.z, hk));
       h.rotation.z = lerp(h.rotation.z, tgt.rz, hk);
       h.rotation.x = lerp(h.rotation.x, tgt.rx, hk);
     }
 
-    // cigarette, ember and smoke
-    cig.visible = input.smoking;
-    const pulse = 0.6 + 0.4 * Math.sin(t * 2.2) ** 2;
-    ember.intensity = input.smoking ? 3.5 * pulse : 0;
-    tipMat.color.setRGB(4 * pulse, 0.3 * 4 * pulse, 0);
-    if (input.smoking) {
-      bot.updateMatrixWorld();
-      const ep = tip.getWorldPosition(new THREE.Vector3());
-      smoke.forEach((sp, i) => {
-        const life = ((t * 0.35 + i / smoke.length) % 1);
-        sp.visible = true;
-        sp.position.set(ep.x + Math.sin(life * 9 + i) * 0.1 * life + life * 0.2, ep.y + 0.04 + life * 1.6, ep.z - life * 0.2);
-        const s = 0.06 + life * 0.5;
-        sp.scale.set(s, s, 1);
-        (sp.material as THREE.SpriteMaterial).opacity = 0.22 * (1 - life) ** 1.4;
-      });
-    } else {
-      smoke.forEach((sp) => (sp.visible = false));
-    }
+    // props, steam, sneeze, Zs, confetti
+    props.update({ objectState: input.objectState, behaviorState, t, dt, grip: hp?.grip ?? null });
 
-    // chest waveform (~30 fps is plenty)
+    // cigarette in the mouth corner, driven by the real smoking sequence
+    const sf = input.smokingFrame && input.smokingFrame.active ? input.smokingFrame : null;
+    const cigOn = sf ? sf.cigaretteVisible : input.smoking;
+    cigSlide = lerp(cigSlide, sf ? sf.slideProgress : input.smoking ? 1 : 0, 1 - Math.exp(-dt * 16));
+    cig.visible = cigOn && cigSlide > 0.02;
+    let emberI = 0;
+    if (cig.visible) {
+      const sideName = sf ? sf.side : 'right';
+      const dir = sideName === 'right' ? 1 : -1;
+      const a = computeMouthAnchor(pose.mouth, sideName);
+      headPoint(a.cornerX, a.cornerY + 2, 0.02, v3);
+      // slides in from outside the face, pointing out and slightly down / forward
+      v3.x += dir * (1 - cigSlide) * 0.5;
+      cig.position.copy(v3);
+      const inhale = ((sf?.inhaleTiltDeg ?? 0) * Math.PI) / 180;
+      v3b.set(dir * 0.85, -0.22 + Math.abs(inhale) * 0.8, 0.55).normalize();
+      cig.quaternion.setFromUnitVectors(UP, v3b);
+      emberI = sf ? sf.ember.intensity : 0.6 + 0.4 * Math.sin(t * 2.2) ** 2;
+    }
+    ember.intensity = cig.visible ? 2.6 * emberI : 0;
+    tipMat.color.setRGB(3.2 * emberI + 0.4, 0.35 * emberI, 0);
+
+    // smoke: reuse the 2D particle system (same timing) projected onto the face plane
+    const parts = sf?.smokeParticles;
+    let n = 0;
+    if (parts && parts.length) {
+      head.updateWorldMatrix(true, false);
+      for (const p of parts) {
+        if (!p.active || n >= smoke.length - WISP) continue;
+        const sp = smoke[n++];
+        headPoint(p.x, p.y, 0.4, v3b);
+        head.localToWorld(v3b);
+        sp.position.copy(v3b);
+        const s = Math.max(0.1, (p.radius / 466) * FACE_SPAN * 3.4);
+        sp.scale.set(s, s, 1);
+        sp.visible = true;
+        (sp.material as THREE.SpriteMaterial).opacity = Math.min(0.9, p.opacity * 2.4);
+      }
+    }
+    // thin wisp always rising from the ember while the cigarette is lit
+    if (cig.visible) {
+      head.updateWorldMatrix(true, true);
+      const ep = tip.getWorldPosition(v3b);
+      for (let i = 0; i < WISP && n < smoke.length; i++) {
+        const sp = smoke[n++];
+        const life = (t * 0.32 + i / WISP) % 1;
+        sp.visible = true;
+        sp.position.set(ep.x + Math.sin(life * 8 + i) * 0.06 * life + life * 0.1, ep.y + 0.03 + life * 1.1, ep.z - life * 0.15);
+        const s = 0.05 + life * 0.32;
+        sp.scale.set(s, s, 1);
+        (sp.material as THREE.SpriteMaterial).opacity = 0.42 * (1 - life) ** 1.3 * Math.min(1, life * 6) * cigSlide;
+      }
+    }
+    for (; n < smoke.length; n++) smoke[n].visible = false;
+
+    // chest screen (~30 fps is plenty)
     if (t - lastChestDraw > 1 / 30) {
       lastChestDraw = t;
-      const level = input.isPlayingAudio ? input.mouthOpenness : input.isMicActive ? input.inputLevel : behaviorState === 'THINKING' ? 0.25 : 0.04;
+      const level = input.isPlayingAudio ? input.mouthOpenness : input.isMicActive ? input.inputLevel : 0.04;
       drawChest(level, behaviorState, t, input.screenOff);
       chestTex.needsUpdate = true;
     }

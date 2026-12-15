@@ -150,10 +150,13 @@ export class SmokingSequenceManager {
 
     if (this.phase !== 'DISAPPEARING') {
       this.transitionTo('DISAPPEARING', this.interruptedWithdrawalMs);
-    } else {
-      // Speed up withdrawal if already disappearing
-      this.phaseDurationMs = Math.min(this.phaseDurationMs, this.interruptedWithdrawalMs);
-      this.phaseElapsedMs = Math.min(this.phaseElapsedMs, this.phaseDurationMs * 0.45);
+    } else if (this.phaseDurationMs > this.interruptedWithdrawalMs) {
+      // Speed up withdrawal if already disappearing, keeping the current slide position.
+      // Only shortens once: this runs every frame while an interrupt guard holds, and
+      // re-clamping the elapsed time each frame used to freeze the cigarette half-way.
+      const progress = this.phaseDurationMs > 0 ? this.phaseElapsedMs / this.phaseDurationMs : 1;
+      this.phaseDurationMs = this.interruptedWithdrawalMs;
+      this.phaseElapsedMs = Math.min(1, progress) * this.phaseDurationMs;
     }
   }
 

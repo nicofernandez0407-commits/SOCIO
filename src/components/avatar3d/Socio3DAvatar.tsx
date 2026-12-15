@@ -1,6 +1,9 @@
 import React, { useEffect, useImperativeHandle, useRef } from 'react';
 import type { SocioBehaviorState } from '../../../shared/types.ts';
 import type { FaceSpringState } from '../../engine/SpringPhysics.ts';
+import type { HandPoseState } from '../../engine/HandEngine.ts';
+import type { ActiveObjectRenderState } from '../../engine/CharacterEventsEngine.ts';
+import type { SmokingRenderFrame } from '../../engine/smoking/SmokingSequenceManager.ts';
 import { createSocioRobotScene, type SocioRobotScene } from './socioRobotScene.ts';
 
 export interface Socio3DLiveInputs {
@@ -12,6 +15,12 @@ export interface Socio3DLiveInputs {
   smoking: boolean;
   screenOff: boolean;
   powerSave: boolean;
+  handPose?: HandPoseState | null;
+  objectState?: ActiveObjectRenderState | null;
+  smokingFrame?: SmokingRenderFrame | null;
+  faceShakeX?: number;
+  faceShakeY?: number;
+  eventId?: string | null;
 }
 
 export interface Socio3DAvatarHandle {
@@ -97,6 +106,12 @@ const Socio3DAvatar = React.forwardRef<Socio3DAvatarHandle, Socio3DAvatarProps>(
               isMicActive: live.isMicActive,
               smoking: live.smoking,
               screenOff: live.screenOff,
+              handPose: live.handPose,
+              objectState: live.objectState,
+              smokingFrame: live.smokingFrame,
+              faceShakeX: live.faceShakeX,
+              faceShakeY: live.faceShakeY,
+              eventId: live.eventId,
             },
             dt
           );
