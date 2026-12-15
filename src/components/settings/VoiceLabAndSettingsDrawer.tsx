@@ -14,7 +14,7 @@ import {
   type VoiceRegister,
 } from '../../../shared/types.ts';
 import { EXPRESSION_PRESETS, USER_FACING_EXPRESSIONS } from '../../engine/ExpressionManager.ts';
-import { apiFetch, type StoredAuthSession } from '../../utils/apiClient.ts';
+import { apiFetch, isGroupMode, type StoredAuthSession } from '../../utils/apiClient.ts';
 import { SocioIcon } from '../icons/SocioIcons.tsx';
 import { PWAInstallButton } from '../PWAInstallButton.tsx';
 import { IconCatalogPanel } from './IconCatalogPanel.tsx';
@@ -265,13 +265,17 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
           {/* TAB 1: MEMBERS */}
           {tab === 'members' && (
             <div className="space-y-5">
-              {loggedInAs && (
+              {(loggedInAs || isGroupMode()) && (
                 <div className="flex items-center justify-between gap-3 rounded-xl bg-[#171717] px-4 py-3">
                   <div className="min-w-0">
-                    <div className="text-xs text-neutral-400">Has entrado como</div>
+                    <div className="text-xs text-neutral-400">{loggedInAs ? 'Eres' : 'Modo'}</div>
                     <div className="truncate text-sm font-semibold text-white">
-                      {loggedInAs.displayName}
-                      {loggedInAs.username && (
+                      {loggedInAs
+                        ? loggedInAs.displayName ||
+                          members.find((m) => m.id === loggedInAs.memberId)?.displayName ||
+                          'Colega'
+                        : 'Estamos en grupo'}
+                      {loggedInAs?.username && (
                         <span className="font-normal text-neutral-400"> @{loggedInAs.username}</span>
                       )}
                     </div>
@@ -282,7 +286,7 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
                       onClick={onLogout}
                       className="shrink-0 rounded-lg border border-white/15 px-3 py-2 text-xs text-neutral-200 hover:bg-white/5"
                     >
-                      Cerrar sesión
+                      Cambiar
                     </button>
                   )}
                 </div>
