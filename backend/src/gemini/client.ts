@@ -17,6 +17,8 @@ import type {
 import { AnimationLearningEngine } from '../../../src/engine/AssetLibraryManager.ts';
 import { validateSafeSvg } from '../../../src/engine/ObjectEngine.ts';
 import type { SocioDatabase } from '../memory/database.ts';
+import { detectIntent, type SocioIntent } from '../../../shared/intentRouter.ts';
+import { computeMood, describeMoodForPrompt, type SocioMoodLabel } from '../personality/moodEngine.ts';
 import {
   buildSocioSystemInstruction,
   MASTER_VOCAL_INSTRUCTION,
@@ -24,46 +26,8 @@ import {
 } from '../personality/masterPrompt.ts';
 import { executeWithModelFallback } from './resilience.ts';
 
-const envModel = (name: string): string | null => {
-  const raw = typeof process !== 'undefined' ? process.env?.[name] : undefined;
-  return raw && raw.trim() ? raw.trim() : null;
-};
-
-/** Modelo principal de chat. Configurable con SOCIO_CHAT_MODEL sin tocar código. */
-export const PRIMARY_CHAT_MODEL = envModel('SOCIO_CHAT_MODEL') ?? 'gemini-4-hydrogen';
-/** Modelo de respaldo rápido. Configurable con SOCIO_FALLBACK_CHAT_MODEL. */
-export const FALLBACK_CHAT_MODEL = envModel('SOCIO_FALLBACK_CHAT_MODEL') ?? 'gemini-3.1-flash-lite';
-/** Milisegundos reservados para el fallback cuando el principal va lento. */
-const CHAT_FALLBACK_RESERVE_MS = 4_500;
-
-/**
- * Respuesta corta y coherente cuando las herramientas ya actuaron pero el modelo
- * no devolvió texto (o el segundo paso falló). Nunca decimos "dime otra vez" si
- * ya hemos olvidado/guardado algo: eso confunde y provoca repeticiones.
- */
-export function buildToolOutcomeReply(results: Array<{ name: string; result: Record<string, unknown> }>): string | null {
-  for (const { name, result } of results) {
-    const status = String(result.status ?? '');
-    if (name === 'forget_memory') {
-      return status === 'forgotten'
-        ? 'Hecho, borrado de la memoria. De eso no me acuerdo más.'
-        : 'No encuentro nada de eso en lo que tengo guardado, macho.';
-    }
-    if (name === 'correct_memory') {
-      return status === 'corrected'
-        ? 'Corregido. Ahora lo tengo bien apuntado.'
-        : 'No doy con ese recuerdo para corregirlo. Cuéntamelo otra vez y lo guardo bien.';
-    }
-    if (name === 'save_memory') {
-      if (status === 'pending_confirmation') return 'Lo dejo apuntado a falta de que lo confirméis.';
-      if (status === 'saved') return result.scope === 'private' ? 'Apuntado, y queda entre tú y yo.' : 'Apuntado queda.';
-    }
-    if (name === 'trigger_character_action' && result.ok) {
-      return 'Marchando.';
-    }
-  }
-  return null;
-}
+export const PRIMARY_CHAT_MODEL = 'gemini-4-hydrogen';
+export const FALLBACK_CHAT_MODEL = 'gemini-3.1-flash-lite';
 export const TRANSCRIBE_MODEL_CHAIN = [
   'gemini-3.5-transcribe',
   'gemini-3.1-flash-lite',
@@ -569,19 +533,13 @@ export async function generateSocioTextTurn(params: {
   const allMembers = params.db.listMembers();
 
   const convId = params.db.getOrCreateConversation(params.memberId, params.scope);
-  // El mensaje del usuario se persiste solo cuando el turno sale bien: así un fallo
-  // de Gemini + "Reintentar" no deja mensajes duplicados/huérfanos en el historial.
-  // Hora real del mensaje del usuario (inicio del turno), para que siempre quede antes que la respuesta.
-  const userMessageAtMs = Date.now();
-  const persistUserMessage = () =>
-    params.db.addMessage({
-      createdAtMs: userMessageAtMs,
-      conversationId: convId,
-      memberId: params.memberId,
-      deviceId: params.deviceId,
-      sender: 'user',
-      text: params.userText,
-    });
+  params.db.addMessage({
+    conversationId: convId,
+    memberId: params.memberId,
+    deviceId: params.deviceId,
+    sender: 'user',
+    text: params.userText,
+  });
 
   const queryEmbedding = await generateEmbedding(params.userText);
   const retrievedMemories = params.db.searchMemoriesSemantic({
@@ -591,11 +549,15 @@ export async function generateSocioTextTurn(params: {
     limit: 6,
   });
 
-  const recent = [
-    ...params.db.getRecentMessages(convId, 11),
-    { sender: 'user' as const, text: params.userText },
-  ];
-  const register = params.register || voiceConfig.register || 'normal';
+  const recent = params.db.getRecentMessages(convId, 12);
+  // Detector de intención instantáneo + ánimo derivado del historial (personalidad canalla v3).
+  const turnIntent = detectIntent(params.userText);
+  const mood = computeMood(params.db.getRecentMessages(convId, 60));
+  const register =
+    params.register ||
+    (turnIntent.confidence >= 0.6 ? turnIntent.anticipation.register : null) ||
+    voiceConfig.register ||
+    'normal';
   const systemInstruction = buildSocioSystemInstruction({
     personality,
     activeMember,
@@ -603,6 +565,8 @@ export async function generateSocioTextTurn(params: {
     retrievedMemories,
     register,
     channel: 'web',
+    moodLine: describeMoodForPrompt(mood),
+    turnHint: turnIntent.promptHint,
   });
 
   const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = recent.map((m) => ({
@@ -639,7 +603,6 @@ export async function generateSocioTextTurn(params: {
     baseDelayMs: 360,
     maxTotalTimeMs: 14_000,
     attemptTimeoutMs: 9_500,
-    fallbackReserveMs: CHAT_FALLBACK_RESERVE_MS,
     deadlineMs: params.deadlineMs,
     sleepFn: params.sleepFn,
     fn: (model) =>
@@ -658,7 +621,6 @@ export async function generateSocioTextTurn(params: {
   if (toolCalls && toolCalls.length > 0 && response.candidates?.[0]?.content) {
     const modelContent = response.candidates[0].content;
     const toolResponseParts: Array<Record<string, unknown>> = [];
-    const executedTools: Array<{ name: string; result: Record<string, unknown> }> = [];
 
     for (const call of toolCalls) {
       const result = await runToolCall(
@@ -669,7 +631,6 @@ export async function generateSocioTextTurn(params: {
         (call.args as Record<string, unknown>) || {},
         uiStateOut
       );
-      executedTools.push({ name: call.name || '', result });
       toolResponseParts.push({
         functionResponse: {
           id: call.id,
@@ -684,47 +645,28 @@ export async function generateSocioTextTurn(params: {
         ? [PRIMARY_CHAT_MODEL, FALLBACK_CHAT_MODEL]
         : [FALLBACK_CHAT_MODEL, PRIMARY_CHAT_MODEL];
 
-    // Las herramientas ya han actuado (memoria borrada, acción lanzada...). Si el segundo
-    // paso falla no tiramos el turno: respondemos de forma coherente con lo ocurrido.
-    const firstText = (response.text || '').trim();
-    const toolOutcomeReply = firstText || buildToolOutcomeReply(executedTools);
-    // Si el modelo ya habló junto a la llamada a herramienta, no gastamos otra petición
-    // (ahorra latencia y cuota, que en el plan gratuito es de pocas peticiones al día).
-    const needsFollowUp = !firstText;
-    if (needsFollowUp) try {
-      const followUpExec = await executeWithModelFallback({
-        models: followUpChain,
-        maxAttemptsPerModel: 2,
-        baseDelayMs: 360,
-        maxTotalTimeMs: 12_000,
-        attemptTimeoutMs: 8_500,
-        fallbackReserveMs: CHAT_FALLBACK_RESERVE_MS,
-        deadlineMs: params.deadlineMs,
-        sleepFn: params.sleepFn,
-        fn: (model) =>
-          ai.models.generateContent({
-            model,
-            contents: [
-              ...contents,
-              modelContent as { role: 'model'; parts: Array<Record<string, unknown>> },
-              { role: 'user', parts: toolResponseParts },
-            ],
-            config: buildChatConfig(model),
-          }),
-      });
-      response = followUpExec.value;
-      modelUsed = followUpExec.modelUsed;
-      fallbackUsed = fallbackUsed || followUpExec.fallbackUsed || modelUsed !== PRIMARY_CHAT_MODEL;
-    } catch (err) {
-      if (!toolOutcomeReply) throw err;
-      response = { text: toolOutcomeReply } as unknown as typeof response;
-      fallbackUsed = true;
-    }
-    if (!needsFollowUp) {
-      response = { text: firstText } as unknown as typeof response;
-    } else if (!response.text?.trim() && toolOutcomeReply) {
-      response = { text: toolOutcomeReply } as unknown as typeof response;
-    }
+    const followUpExec = await executeWithModelFallback({
+      models: followUpChain,
+      maxAttemptsPerModel: 2,
+      baseDelayMs: 360,
+      maxTotalTimeMs: 12_000,
+      attemptTimeoutMs: 8_500,
+      deadlineMs: params.deadlineMs,
+      sleepFn: params.sleepFn,
+      fn: (model) =>
+        ai.models.generateContent({
+          model,
+          contents: [
+            ...contents,
+            modelContent as { role: 'model'; parts: Array<Record<string, unknown>> },
+            { role: 'user', parts: toolResponseParts },
+          ],
+          config: buildChatConfig(model),
+        }),
+    });
+    response = followUpExec.value;
+    modelUsed = followUpExec.modelUsed;
+    fallbackUsed = fallbackUsed || followUpExec.fallbackUsed || modelUsed !== PRIMARY_CHAT_MODEL;
   }
 
   // Deterministic command-to-action fallback when Gemini replied verbally to an explicit direct command without calling tool
@@ -788,15 +730,7 @@ export async function generateSocioTextTurn(params: {
   const finalRegister = uiStateOut.register || (isSeriousContext ? 'serio' : register);
   const seriousMode = Boolean(uiStateOut.seriousMode || isSeriousContext);
 
-  // Diagnóstico ligero por turno (sin el texto del usuario): modelo, latencia y herramientas usadas.
-  console.info(
-    `[socio-turn] model=${modelUsed} fallback=${fallbackUsed} latencyMs=${Date.now() - startMs} tools=${
-      (firstExec.value.functionCalls || []).map((c) => c.name).join(',') || '-'
-    }`
-  );
-  persistUserMessage();
   const savedMsg = params.db.addMessage({
-    createdAtMs: Math.max(Date.now(), userMessageAtMs + 1),
     conversationId: convId,
     memberId: params.memberId,
     deviceId: params.deviceId,
@@ -817,6 +751,12 @@ export async function generateSocioTextTurn(params: {
     register: finalRegister,
     characterAction: seriousMode ? null : (uiStateOut.characterAction ?? null),
     libraryUpdated: Boolean(uiStateOut.libraryUpdated),
+    // Campos opcionales (personalidad v3): la UI y la ESP32 pueden usarlos si existen.
+    ...({ intent: turnIntent.intent, mood: mood.label, idleExpression: mood.idleExpression } as Partial<{
+      intent: SocioIntent;
+      mood: SocioMoodLabel;
+      idleExpression: SocioExpression;
+    }>),
     memoriesUsed: retrievedMemories.map((m) => ({ id: m.id, title: m.title, scope: m.scope })),
     modelUsed,
     fallbackUsed,

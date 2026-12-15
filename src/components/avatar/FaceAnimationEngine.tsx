@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { sharedCommandEngine } from '../../../shared/commandToAction.ts';
 import {
   DEFAULT_SMOKING_CONFIG,
@@ -52,6 +52,11 @@ import { applyMouthGeometryToDom, Mouth, type MouthDomHandles } from './Mouth.ts
 import { ObjectRenderer } from './ObjectRenderer.tsx';
 import { RightEye } from './RightEye.tsx';
 import { SocioIcon } from '../icons/SocioIcons.tsx';
+import type { Socio3DAvatarHandle, Socio3DLiveInputs } from '../avatar3d/Socio3DAvatar.tsx';
+import { loadAvatarStyle, saveAvatarStyle, type AvatarStyle } from '../avatar3d/avatarStyle.ts';
+
+// Three.js is only downloaded when the 3D body is actually shown.
+const Socio3DAvatar = lazy(() => import('../avatar3d/Socio3DAvatar.tsx'));
 
 export type TalkButtonState = 'idle' | 'listening' | 'processing';
 
@@ -149,6 +154,32 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
     objectState: null,
   });
   const lastOverlayActiveRef = useRef<boolean>(false);
+
+  // 3D body (default) vs classic 2D face. Hardware / ESP32 mode always stays 2D.
+  const [avatarStyle, setAvatarStyle] = useState<AvatarStyle>(() => loadAvatarStyle());
+  const use3D = avatarStyle === '3d' && !hardwarePureMode;
+  const avatar3DRef = useRef<Socio3DAvatarHandle>(null);
+  const live3DRef = useRef<Socio3DLiveInputs>({
+    behaviorState,
+    mouthOpenness,
+    inputLevel,
+    isPlayingAudio,
+    isMicActive,
+    smoking: false,
+    screenOff: false,
+    powerSave: false,
+  });
+  const toggleAvatarStyle = useCallback(() => {
+    setAvatarStyle((prev) => {
+      const next: AvatarStyle = prev === '3d' ? '2d' : '3d';
+      saveAvatarStyle(next);
+      return next;
+    });
+  }, []);
+  const handle3DError = useCallback((err: unknown) => {
+    console.warn('[SOCIO 3D] fallback to 2D face:', err);
+    setAvatarStyle('2d');
+  }, []);
   const lastOverlayCommitRef = useRef<number>(0);
 
   // Imperative SVG DOM handles -> 60fps geometry updates bypass React VDOM reconciliation completely
@@ -574,6 +605,22 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
         !anyOverlayActive;
       const minDrawInterval = isPowerSaveTick ? 64 : 0;
 
+      const live = live3DRef.current;
+      live.behaviorState = arbitratedState;
+      live.mouthOpenness = p.mouthOpenness;
+      live.inputLevel = p.inputLevel;
+      live.isPlayingAudio = p.isPlayingAudio;
+      live.isMicActive = p.isMicActive;
+      live.smoking = nextSmokingFrame.active;
+      live.screenOff = !!p.smokingConfig.screenOff;
+      live.powerSave = isPowerSaveTick;
+      live.handPose = eventOut.handPose;
+      live.objectState = eventOut.objectState;
+      live.smokingFrame = nextSmokingFrame;
+      live.faceShakeX = eventOut.faceShakeX;
+      live.faceShakeY = eventOut.faceShakeY;
+      live.eventId = eventOut.active ? eventOut.eventId : null;
+
       if (now - lastDrawTime >= minDrawInterval) {
         lastDrawTime = now;
         applyEyeGeometryToDom(leftEyeHandlesRef.current, 162, 186, springs.pose.leftEye);
@@ -612,7 +659,10 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
 
   return (
     <div
-      onClick={onTapFace}
+      onClick={(e) => {
+        if (use3D) avatar3DRef.current?.boop();
+        onTapFace?.(e);
+      }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUpOrCancel}
@@ -631,7 +681,12 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
         onTapFace ? 'cursor-pointer' : ''
       } ${sizeClass}`}
     >
-      <svg viewBox="0 0 466 466" className="w-full h-full bg-black">
+      {use3D && (
+        <Suspense fallback={null}>
+          <Socio3DAvatar ref={avatar3DRef} springRef={springRef} liveRef={live3DRef} onError={handle3DError} />
+        </Suspense>
+      )}
+      <svg viewBox="0 0 466 466" className={`w-full h-full bg-black ${use3D ? 'invisible' : ''}`}>
         <rect x="0" y="0" width="466" height="466" fill="#000000" />
         {!smokingConfig.screenOff && (
           <>
@@ -647,6 +702,23 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
           </>
         )}
       </svg>
+
+      {!hardwarePureMode && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleAvatarStyle();
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          aria-label={use3D ? 'Cambiar a la cara clásica 2D' : 'Cambiar al cuerpo 3D'}
+          title={use3D ? 'Cara 2D' : 'Cuerpo 3D'}
+          className="pointer-events-auto absolute right-[4%] top-[4%] z-20 rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[10px] font-medium tracking-wide text-white/60 transition-colors hover:border-[#FF7900] hover:text-[#FF7900] focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+        >
+          {use3D ? '2D' : '3D'}
+        </button>
+      )}
 
       {onToggleTalkButton && (
         <div
