@@ -21,6 +21,7 @@ import {
 import { executeWithModelFallback, parseGeminiErrorInfo } from '../gemini/resilience.ts';
 import type { SocioDatabase } from '../memory/database.ts';
 import { buildSocioSystemInstruction, MASTER_VOCAL_INSTRUCTION } from '../personality/masterPrompt.ts';
+import { computeMood, describeMoodForPrompt } from '../personality/moodEngine.ts';
 
 interface ClientMeta {
   deviceId: string;
@@ -232,6 +233,7 @@ export function attachLiveWebSocketServer(httpServer: HttpServer, db: SocioDatab
           retrievedMemories: memories,
           register: voiceConfig.register,
           channel: deviceKind === 'waveshare_esp32s3' ? 'waveshare' : 'live',
+          moodLine: describeMoodForPrompt(computeMood(db.getRecentMessages(convId, 60))),
         }) +
         `\n\nINSTRUCCIÓN VOCAL (OBLIGATORIA): ${MASTER_VOCAL_INSTRUCTION}` +
         historySummary;
