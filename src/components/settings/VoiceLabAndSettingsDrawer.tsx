@@ -75,6 +75,12 @@ const TESTABLE_ACTIONS: Array<{ id: CharacterEventId; label: string }> = [
   { id: 'gossip_look', label: 'Cotilleo' },
   { id: 'hangover', label: 'Resaca' },
   { id: 'indignant', label: 'Indignado' },
+  { id: 'get_drunk', label: 'Borracho' },
+  { id: 'vomit', label: 'Vomitar' },
+  { id: 'faint', label: 'Desmayo' },
+  { id: 'scared', label: 'Cagado de miedo' },
+  { id: 'in_love', label: 'Enamorado' },
+  { id: 'party', label: 'De fiesta' },
 ];
 
 const VOICES: Array<{ name: GeminiVoiceName; desc: string }> = [

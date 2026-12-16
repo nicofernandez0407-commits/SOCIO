@@ -25,7 +25,8 @@ export type SocioIconId =
   | 'play'
   | 'stop'
   | 'reset'
-  | 'sync';
+  | 'sync'
+  | 'chat_group';
 
 export type SocioIconVariant = 'outline' | 'filled' | 'duotone';
 
@@ -246,6 +247,14 @@ export const SOCIO_ICON_CATALOG: SocioIconMeta[] = [
     variants: ['outline', 'filled', 'duotone'],
     sizes: [16, 20, 24, 32],
   },
+  {
+    id: 'chat_group',
+    name: 'Chat de colegas',
+    category: 'Conversación',
+    description: 'Sala global con todo el grupo y privados 1 a 1.',
+    variants: ['outline', 'filled', 'duotone'],
+    sizes: [16, 20, 24, 32],
+  },
 ];
 
 interface SocioIconProps {
@@ -365,6 +374,16 @@ export const SocioIcon: React.FC<SocioIconProps> = ({
           <circle cx="12" cy="12" r="3" fill={duoFill} />
           <path d="M12 3.5V5.6M12 18.4V20.5M3.5 12H5.6M18.4 12H20.5M6 6L7.5 7.5M16.5 16.5L18 18M18 6L16.5 7.5M7.5 16.5L6 18" />
           <circle cx="12" cy="12" r="6.4" />
+        </>
+      )}
+
+      {name === 'chat_group' && (
+        <>
+          <path
+            d="M3.5 6.2C3.5 5.2 4.3 4.4 5.3 4.4H13.2C14.2 4.4 15 5.2 15 6.2V11.3C15 12.3 14.2 13.1 13.2 13.1H8.4L5.3 15.7V13.1C4.3 13.1 3.5 12.3 3.5 11.3V6.2Z"
+            fill={duoFill}
+          />
+          <path d="M17.6 8.6H18.7C19.7 8.6 20.5 9.4 20.5 10.4V15.3C20.5 16.3 19.7 17.1 18.7 17.1V19.6L15.7 17.1H11.4C10.4 17.1 9.6 16.3 9.6 15.3V15.2" />
         </>
       )}
 

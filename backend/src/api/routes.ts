@@ -29,6 +29,13 @@ import {
   verifySocioAccessKey,
   verifyWaveshareSecret,
 } from './auth.ts';
+import {
+  canAccessChannel,
+  GLOBAL_CHANNEL,
+  MAX_CHAT_TEXT_LENGTH,
+  parsePrivateChannel,
+  privateChannelId,
+} from '../chat/colleagueChat.ts';
 
 export const VERCEL_REQUEST_BUDGET_MS = 27_000;
 export const MIN_TTS_REMAINING_MS = 3_500;
@@ -302,6 +309,128 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
     }
     await db.flush();
     res.json({ ok: true });
+  });
+
+  // Editar el perfil de un colega. Es una app de colegas sin contraseñas: cualquiera
+  // del grupo puede retocar un perfil (nombre, mote, bio, emoji, color, estado).
+  router.patch('/members/:id', async (req: AuthedRequest, res) => {
+    const { displayName, nickname, bio, look } = req.body || {};
+    if (displayName !== undefined && (typeof displayName !== 'string' || !displayName.trim())) {
+      res.status(400).json({ error: 'El nombre no puede quedar vacío.' });
+      return;
+    }
+    const updated = db.updateMember(req.params.id, {
+      displayName: typeof displayName === 'string' ? displayName : undefined,
+      nickname: typeof nickname === 'string' ? nickname : undefined,
+      bio: typeof bio === 'string' ? bio : undefined,
+      look: look && typeof look === 'object' ? look : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Colega no encontrado.' });
+      return;
+    }
+    await db.flush();
+    res.json({ member: updated });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Chat entre colegas: sala global con todos + chats privados 1 a 1.
+  // ---------------------------------------------------------------------------
+  const resolveChannel = (req: AuthedRequest, rawChannel: unknown): { channel: string } | { error: string; status: number } => {
+    const me = req.socioSession?.memberId ?? null;
+    const raw = typeof rawChannel === 'string' ? rawChannel.trim() : '';
+    if (!raw || raw === GLOBAL_CHANNEL) return { channel: GLOBAL_CHANNEL };
+    if (!me) return { error: 'Para chatear en privado elige primero quién eres.', status: 403 };
+    // «with:<memberId>» abre el privado con ese colega
+    if (raw.startsWith('with:')) {
+      const other = raw.slice(5);
+      if (other === me) return { error: 'No puedes abrir un privado contigo mismo.', status: 400 };
+      if (!db.getMember(other)) return { error: 'Colega no encontrado.', status: 404 };
+      return { channel: privateChannelId(me, other) };
+    }
+    if (!parsePrivateChannel(raw) || !canAccessChannel(raw, me)) {
+      return { error: 'No puedes leer el privado de otros colegas.', status: 403 };
+    }
+    return { channel: raw };
+  };
+
+  router.get('/colleague-chat/summary', async (req: AuthedRequest, res) => {
+    try {
+      const items = await db.colleagueChat.summary(req.socioSession?.memberId ?? null);
+      res.json({ items, members: db.listMembers() });
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/colleague-chat/messages', async (req: AuthedRequest, res) => {
+    const resolved = resolveChannel(req, req.query.channel);
+    if ('error' in resolved) {
+      res.status(resolved.status).json({ error: resolved.error });
+      return;
+    }
+    try {
+      const since = typeof req.query.since === 'string' && req.query.since ? req.query.since : null;
+      const messages = await db.colleagueChat.listMessages(resolved.channel, { since, limit: 80 });
+      res.json({ channel: resolved.channel, messages });
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/colleague-chat/messages', async (req: AuthedRequest, res) => {
+    const resolved = resolveChannel(req, req.body?.channel);
+    if ('error' in resolved) {
+      res.status(resolved.status).json({ error: resolved.error });
+      return;
+    }
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text) {
+      res.status(400).json({ error: 'El mensaje no puede estar vacío.' });
+      return;
+    }
+    if (text.length > MAX_CHAT_TEXT_LENGTH) {
+      res.status(400).json({ error: `Máximo ${MAX_CHAT_TEXT_LENGTH} caracteres.` });
+      return;
+    }
+    const me = req.socioSession?.memberId ?? null;
+    try {
+      const message = await db.colleagueChat.addMessage({
+        channel: resolved.channel,
+        senderMemberId: me,
+        senderKind: me ? 'member' : 'group',
+        text,
+      });
+
+      // En la sala global SOCIO contesta cuando le nombran («socio, fúmate uno»)
+      let socioMessage = null;
+      let characterAction = null;
+      if (resolved.channel === GLOBAL_CHANNEL && /\bsocio\b/i.test(text) && process.env.GEMINI_API_KEY) {
+        try {
+          const turn = await runTextTurn({
+            db,
+            memberId: me,
+            deviceId: req.socioSession?.deviceId ?? null,
+            scope: 'collective',
+            userText: text,
+            deadlineMs: Date.now() + requestBudgetMs,
+          });
+          socioMessage = await db.colleagueChat.addMessage({
+            channel: GLOBAL_CHANNEL,
+            senderMemberId: null,
+            senderKind: 'socio',
+            text: turn.message.text,
+          });
+          characterAction = turn.characterAction ?? null;
+          await db.flush();
+        } catch (err) {
+          console.warn('[colleague-chat] SOCIO no pudo contestar:', (err as Error)?.message || err);
+        }
+      }
+      res.status(201).json({ channel: resolved.channel, message, socioMessage, characterAction });
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
   });
 
   // Memories

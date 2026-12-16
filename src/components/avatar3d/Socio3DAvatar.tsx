@@ -5,6 +5,7 @@ import type { HandPoseState } from '../../engine/HandEngine.ts';
 import type { ActiveObjectRenderState } from '../../engine/CharacterEventsEngine.ts';
 import type { SmokingRenderFrame } from '../../engine/smoking/SmokingSequenceManager.ts';
 import { createSocioRobotScene, type SocioRobotScene } from './socioRobotScene.ts';
+import type { StateFxFrame } from '../../engine/stateFx.ts';
 
 export interface Socio3DLiveInputs {
   behaviorState: SocioBehaviorState;
@@ -21,6 +22,7 @@ export interface Socio3DLiveInputs {
   faceShakeX?: number;
   faceShakeY?: number;
   eventId?: string | null;
+  stateFx?: StateFxFrame | null;
 }
 
 export interface Socio3DAvatarHandle {
@@ -112,6 +114,7 @@ const Socio3DAvatar = React.forwardRef<Socio3DAvatarHandle, Socio3DAvatarProps>(
               faceShakeX: live.faceShakeX,
               faceShakeY: live.faceShakeY,
               eventId: live.eventId,
+              stateFx: live.stateFx,
             },
             dt
           );

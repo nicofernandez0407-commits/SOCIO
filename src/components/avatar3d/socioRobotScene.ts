@@ -9,6 +9,8 @@ import type { SmokingRenderFrame } from '../../engine/smoking/SmokingSequenceMan
 import { computeMouthAnchor } from '../avatar/CigaretteRenderer.tsx';
 import { drawFaceToCanvas } from './faceCanvas.ts';
 import { createSocioProps } from './socioProps.ts';
+import { createStateFx3D } from './stateFx3d.ts';
+import type { StateFxFrame } from '../../engine/stateFx.ts';
 
 /**
  * SOCIO 3D: glossy black designer-toy robot (big round head, floating egg body,
@@ -42,6 +44,8 @@ export interface SocioFrameInput {
   faceShakeY?: number;
   /** Active character event, if any (used for small body accents such as the sneeze jolt). */
   eventId?: string | null;
+  /** Body/screen effects of the state animations (borracho, pota, KO, miedo, amor, fiesta). */
+  stateFx?: StateFxFrame | null;
 }
 
 export interface SocioRobotScene {
@@ -100,6 +104,29 @@ function handTargets(state: SocioBehaviorState, t: number, talk: number, smoking
     case 'SLEEPING':
     case 'REST_MODE':
       l.y = -0.8; r.y = -0.8; l.x = -0.98; r.x = 0.98;
+      break;
+    case 'DRUNK':
+      // brazos flojos que se balancean
+      l.x = -1.12; l.y = -0.7 + Math.sin(t * 1.7) * 0.12; l.rz = -0.6 + Math.sin(t * 1.7) * 0.4;
+      r.y = -0.7 - Math.sin(t * 1.7) * 0.12;
+      break;
+    case 'SICK':
+      // una mano a la tripa, la otra a la boca
+      l.x = -0.55; l.y = -0.95; l.z = 0.85; l.rz = -1.3;
+      r.x = 0.62; r.y = -0.05; r.z = 1.0; r.rz = 1.6; r.rx = 0.4;
+      break;
+    case 'KO':
+      l.x = -1.2; l.y = -0.95; l.rz = -0.2; r.x = 1.2; r.y = -0.95; r.rz = 0.2;
+      break;
+    case 'SCARED':
+      // manos a la cara, temblando
+      l.x = -0.92 + Math.sin(t * 55) * 0.02; l.y = 0.15; l.z = 0.85; l.rz = -1.9;
+      r.x = 0.92 + Math.cos(t * 51) * 0.02; r.y = 0.15; r.z = 0.85; r.rz = 1.9;
+      break;
+    case 'IN_LOVE':
+      // manos juntas bajo la barbilla
+      l.x = -0.28; l.y = -0.32; l.z = 1.05; l.rz = -1.2;
+      r.x = 0.28; r.y = -0.32; r.z = 1.05; r.rz = 1.2;
       break;
     case 'SPEAKING':
       r.y += Math.sin(t * 5.5) * 0.1 * (0.4 + talk); r.rz = 0.35 + Math.sin(t * 5.5) * 0.25;
@@ -372,6 +399,8 @@ export function createSocioRobotScene(): SocioRobotScene {
 
   const props = createSocioProps({ head, scene, orangeMat, headPoint });
   disposables.push(props);
+  const stateFx3d = createStateFx3D({ scene, head, headPoint });
+  disposables.push(stateFx3d);
 
   // ---- soft floating shadow ----
   const shadowCanvas = document.createElement('canvas');
@@ -428,9 +457,13 @@ export function createSocioRobotScene(): SocioRobotScene {
     const hop = Math.sin((1 - hopT) * Math.PI) * (hopT > 0 ? 1 : 0);
 
     // face texture from the live spring pose
+    const fx = input.stateFx ?? null;
     drawFaceToCanvas(faceCtx, pose, {
-      blush: input.screenOff ? 0 : 0.85 * (1 - dimK * 0.7),
-      brightness: input.screenOff ? 0 : (1 - sleepK * 0.35) * (1 - dimK * 0.45),
+      blush: input.screenOff ? 0 : Math.min(1.4, 0.85 * (1 - dimK * 0.7) + (fx?.blush ?? 0) * 0.55),
+      brightness: input.screenOff ? 0 : (1 - sleepK * 0.35) * (1 - dimK * 0.45) * (1 - (fx?.dim ?? 0) * 0.6),
+      sickTint: fx?.sickTint ?? 0,
+      heartEyes: fx?.heartEyes ?? 0,
+      heartBeat: fx?.heartBeat ?? 0,
     });
     faceTex.needsUpdate = true;
 
@@ -481,7 +514,24 @@ export function createSocioRobotScene(): SocioRobotScene {
       0
     );
     lean = lerp(lean, listening ? 0.1 : behaviorState === 'THINKING' ? -0.03 : 0, 1 - Math.exp(-dt * 4));
-    bot.rotation.set(lean + slump * 0.06, headYaw * 0.35 + Math.sin(t * 0.5) * 0.04, teasing ? Math.sin(t * 1.6) * 0.035 : 0);
+    // state animations: whole-body sway / fall / bounce, same curves as the 2D face
+    const FX_UNIT = FACE_SPAN / 466;
+    const fxTilt = ((fx?.tiltDeg ?? 0) * Math.PI) / 180;
+    const sickLurch = fx?.id === 'vomit' ? (fx.dropY / 26) * 0.32 : 0;
+    bot.rotation.set(
+      lean + slump * 0.06 + sickLurch,
+      headYaw * 0.35 + Math.sin(t * 0.5) * 0.04,
+      (teasing ? Math.sin(t * 1.6) * 0.035 : 0) - fxTilt
+    );
+    if (fx) {
+      bot.position.x += (fx.swayX ?? 0) * FX_UNIT;
+      bot.position.y += (-(fx.dropY ?? 0) * (fx.id === 'faint' ? 1.15 : 1) + (fx.bounce ?? 0) * 1.6) * FX_UNIT;
+      if (fx.id === 'party') {
+        const sq = (fx.bounce / 14) * 0.06;
+        body.scale.y *= 1 + sq;
+        body.scale.x *= 1 - sq * 0.5;
+      }
+    }
     head.updateMatrix();
 
     // hands: event/smoking hand from the shared HandEngine wins over the state pose
@@ -526,6 +576,7 @@ export function createSocioRobotScene(): SocioRobotScene {
 
     // props, steam, sneeze, Zs, confetti
     props.update({ objectState: input.objectState, behaviorState, t, dt, grip: hp?.grip ?? null });
+    stateFx3d.update(fx, dt);
 
     // cigarette in the mouth corner, driven by the real smoking sequence
     const sf = input.smokingFrame && input.smokingFrame.active ? input.smokingFrame : null;

@@ -192,14 +192,14 @@ export const SOCIO_TOOLS: FunctionDeclaration[] = [
   {
     name: 'trigger_character_action',
     description:
-      'Ejecuta una acción física/visual de SOCIO (fumar, cerveza, café, gafas, saludo, aplauso, brindar, bostezar, estornudar, reír, siesta, hipo, celebrar, juicio, cotilleo, guiño, resaca, indignado o acción personalizada activa) solo ante orden o petición directa real del usuario.',
+      'Ejecuta una acción física/visual de SOCIO (fumar, cerveza, café, gafas, saludo, aplauso, brindar, bostezar, estornudar, reír, siesta, hipo, celebrar, juicio, cotilleo, guiño, resaca, indignado, ponerse borracho, vomitar, desmayarse, cagarse de miedo, enamorarse, bailar de fiesta o acción personalizada activa) solo ante orden o petición directa real del usuario.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         eventId: {
           type: Type.STRING,
           description:
-            'Identificador del evento: smoke_cigar | drink_beer | drink_coffee | wear_glasses | wave | clap | toast | scratch_face | yawn | sneeze | laugh | sleep | hiccup | celebrate | judge_look | gossip_look | slow_clap | wink | hangover | indignant | o slug personalizado.',
+            'Identificador del evento: smoke_cigar | drink_beer | drink_coffee | wear_glasses | wave | clap | toast | scratch_face | yawn | sneeze | laugh | sleep | hiccup | celebrate | judge_look | gossip_look | slow_clap | wink | hangover | indignant | get_drunk | vomit | faint | scared | in_love | party | o slug personalizado.',
         },
       },
       required: ['eventId'],

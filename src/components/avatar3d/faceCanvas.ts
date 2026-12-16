@@ -28,6 +28,21 @@ export interface FaceCanvasOptions {
   blush: number;
   /** 0..1 overall brightness of the features (dims when sleeping) */
   brightness: number;
+  /** 0..1 features turn green (vomit) */
+  sickTint?: number;
+  /** 0..1 heart eyes (in love) and 0..1 extra heartbeat scale */
+  heartEyes?: number;
+  heartBeat?: number;
+}
+
+function heart(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number): void {
+  const s = size / 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + s * 0.9);
+  ctx.bezierCurveTo(cx - s * 1.6, cy - s * 0.1, cx - s * 0.9, cy - s * 1.3, cx, cy - s * 0.45);
+  ctx.bezierCurveTo(cx + s * 0.9, cy - s * 1.3, cx + s * 1.6, cy - s * 0.1, cx, cy + s * 0.9);
+  ctx.closePath();
+  ctx.fill();
 }
 
 export function drawFaceToCanvas(
@@ -61,7 +76,8 @@ export function drawFaceToCanvas(
     ctx.restore();
   }
 
-  const white = `rgba(255,255,255,${Math.max(0, Math.min(1, opts.brightness)).toFixed(3)})`;
+  const sick = Math.max(0, Math.min(1, opts.sickTint ?? 0));
+  const white = `rgba(${Math.round(255 - 115 * sick)},255,${Math.round(255 - 150 * sick)},${Math.max(0, Math.min(1, opts.brightness)).toFixed(3)})`;
 
   for (const [cx, eyePose] of [
     [LEFT_EYE_CX, pose.leftEye],
@@ -93,4 +109,15 @@ export function drawFaceToCanvas(
   ctx.lineCap = 'round';
   ctx.stroke(mouthPath);
   ctx.restore();
+
+  const hearts = Math.max(0, Math.min(1, opts.heartEyes ?? 0));
+  if (hearts > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = hearts;
+    ctx.fillStyle = '#ff4d6d';
+    const size = (92 + (opts.heartBeat ?? 0) * 22) * (0.4 + 0.6 * hearts);
+    heart(ctx, LEFT_EYE_CX, EYE_CY + 4, size);
+    heart(ctx, RIGHT_EYE_CX, EYE_CY + 4, size);
+    ctx.restore();
+  }
 }

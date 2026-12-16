@@ -38,6 +38,9 @@ import {
   setSocioAccessKey,
 } from './utils/apiClient.ts';
 import { logoutSocio } from './components/auth/AuthGate.tsx';
+import { ColleaguesPanel } from './components/colegas/ColleaguesPanel.tsx';
+import { ChatPanel, type ChatSummaryItem, countUnread } from './components/colegas/ChatPanel.tsx';
+import { originFromEvent, type RevealOrigin } from './components/colegas/RevealSheet.tsx';
 
 function sanitizeUiErrorMessage(raw: string | null | undefined): string {
   const msg = (raw || '').trim();
@@ -128,6 +131,14 @@ export default function App() {
   const [sendingVoice, setSendingVoice] = useState(false);
   const [volume, setVolume] = useState(0.9);
   const [openDrawer, setOpenDrawer] = useState<'none' | 'history' | 'memory' | 'settings'>('none');
+  // Panel de colegas y chat entre colegas (se abren como un círculo desde su botón)
+  const [colleaguesPanel, setColleaguesPanel] = useState<{ open: boolean; origin: RevealOrigin | null }>({ open: false, origin: null });
+  const [chatPanel, setChatPanel] = useState<{ open: boolean; origin: RevealOrigin | null; peerId: string | null }>({
+    open: false,
+    origin: null,
+    peerId: null,
+  });
+  const [chatUnread, setChatUnread] = useState(0);
 
   const [smokingConfig, setSmokingConfig] = useState<SmokingConfig>(() => {
     try {
@@ -248,6 +259,34 @@ export default function App() {
   }, [pttListening]);
 
   const activeMember = members.find((m) => m.id === activeMemberId) || null;
+  const myChatMemberId = getAuthSession()?.memberId ?? null;
+
+  const handleChatSummary = useCallback(
+    (items: ChatSummaryItem[]) => setChatUnread(countUnread(items, myChatMemberId)),
+    [myChatMemberId]
+  );
+
+  // Aviso de mensajes nuevos del chat de colegas aunque el panel esté cerrado
+  useEffect(() => {
+    if (hardwarePureMode || chatPanel.open) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await apiFetch('/api/colleague-chat/summary');
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        handleChatSummary((data.items || []) as ChatSummaryItem[]);
+      } catch {
+        // offline
+      }
+    };
+    void poll();
+    const t = setInterval(poll, 30_000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, [hardwarePureMode, chatPanel.open, handleChatSummary]);
 
   // Initialize AudioSyncController + smooth 60fps RMS & adaptive VAD tracking
   useEffect(() => {
@@ -1228,6 +1267,29 @@ export default function App() {
         <div className="fixed top-3 right-3 z-20 flex items-center gap-1 opacity-45 hover:opacity-100 active:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
           <button
             type="button"
+            onClick={(e) => setChatPanel({ open: true, origin: originFromEvent(e), peerId: null })}
+            className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-neutral-300 hover:bg-white/10 hover:text-white"
+            aria-label="Abrir chat de colegas"
+            title="Chat de colegas"
+          >
+            <SocioIcon name="chat_group" size={18} className={chatUnread > 0 ? 'text-[#FF7900]' : ''} />
+            {chatUnread > 0 && (
+              <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF7900] px-1 text-[10px] font-bold text-black">
+                {chatUnread}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => setColleaguesPanel({ open: true, origin: originFromEvent(e) })}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-neutral-300 hover:bg-white/10 hover:text-white"
+            aria-label="Abrir panel de colegas"
+            title="Colegas"
+          >
+            <SocioIcon name="users" size={18} />
+          </button>
+          <button
+            type="button"
             onClick={() => setOpenDrawer('history')}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-neutral-300 hover:bg-white/10 hover:text-white"
             aria-label="Abrir conversación"
@@ -1348,6 +1410,34 @@ export default function App() {
         loadingMoreMessages={loadingMoreMessages}
         onLoadOlderMessages={loadOlderMessages}
       />
+
+      {!hardwarePureMode && (
+        <>
+          <ColleaguesPanel
+            open={colleaguesPanel.open}
+            origin={colleaguesPanel.origin}
+            onClose={() => setColleaguesPanel((p) => ({ ...p, open: false }))}
+            members={members}
+            myMemberId={myChatMemberId}
+            onMembersChanged={refreshState}
+            onOpenPrivateChat={(peerId) => {
+              const origin = colleaguesPanel.origin;
+              setColleaguesPanel((p) => ({ ...p, open: false }));
+              window.setTimeout(() => setChatPanel({ open: true, origin, peerId }), 380);
+            }}
+          />
+          <ChatPanel
+            open={chatPanel.open}
+            origin={chatPanel.origin}
+            onClose={() => setChatPanel((p) => ({ ...p, open: false }))}
+            members={members}
+            myMemberId={myChatMemberId}
+            initialPeerId={chatPanel.peerId}
+            onSummary={handleChatSummary}
+            onSocioAction={dispatchCommandAction}
+          />
+        </>
+      )}
 
       <MemoryDrawer
         open={openDrawer === 'memory'}
