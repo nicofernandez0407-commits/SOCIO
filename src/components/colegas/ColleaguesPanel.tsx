@@ -5,6 +5,8 @@ import { apiFetch } from '../../utils/apiClient.ts';
 import { SocioIcon } from '../icons/SocioIcons.tsx';
 import { ColleagueAvatar, LOOK_COLORS, LOOK_EMOJIS, lookOf } from './ColleagueAvatar.tsx';
 import { popItem, RevealSheet, type RevealOrigin, staggerList } from './RevealSheet.tsx';
+import { FRIENDSHIP_LEVELS, friendshipStateFromXp } from '../../../shared/friendshipLevels.ts';
+import { readVoiceprint, recordVoiceprint } from '../../features/voiceprint.ts';
 
 /**
  * Panel de colegas: tarjetas que entran en cascada, la tarjeta pulsada se expande
@@ -99,6 +101,7 @@ export const ColleaguesPanel: React.FC<{
                 canChat={Boolean(myMemberId) && selected.id !== myMemberId}
                 onEdit={() => setView({ kind: 'edit', id: selected.id })}
                 onChat={() => onOpenPrivateChat(selected.id)}
+                onChanged={onMembersChanged}
               />
             )}
 
@@ -163,13 +166,111 @@ const ColleagueCard: React.FC<{ member: MemberProfile; isMe: boolean; onOpen: ()
   );
 };
 
+/** «Nivel de colegueo» con SOCIO: sube cuanto más habla con él. */
+const FriendshipMeter: React.FC<{ member: MemberProfile }> = ({ member }) => {
+  const raw = (member.preferencesJson as Record<string, unknown> | undefined)?.friendship as { xp?: number } | undefined;
+  const st = friendshipStateFromXp(raw?.xp ?? 0);
+  const k = st.nextLevelXp ? (st.xp - st.levelMinXp) / (st.nextLevelXp - st.levelMinXp) : 1;
+  return (
+    <div className="mx-auto mt-5 w-full max-w-xs rounded-2xl border border-white/10 bg-black/30 px-4 py-3 text-left">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[11px] font-medium text-neutral-400">Colegueo con SOCIO</span>
+        <span className="text-xs font-semibold text-[#FF7900]">
+          Nivel {st.level}/{FRIENDSHIP_LEVELS.length} · {st.name}
+        </span>
+      </div>
+      <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/10">
+        <motion.div
+          className="h-full rounded-full bg-[#FF7900]"
+          initial={{ width: 0 }}
+          animate={{ width: `${Math.max(4, Math.round(k * 100))}%` }}
+          transition={{ type: 'spring', stiffness: 90, damping: 18, delay: 0.25 }}
+        />
+      </div>
+      <p className="mt-1.5 text-[10px] text-neutral-500">
+        {st.nextLevelXp ? `${st.xp} / ${st.nextLevelXp} puntos para el siguiente nivel` : `${st.xp} puntos · nivel máximo`}
+      </p>
+    </div>
+  );
+};
+
+/** Grabar la voz para que SOCIO reconozca a este colega en el modo «Estamos en grupo». */
+const VoiceprintRow: React.FC<{ member: MemberProfile; isMe: boolean; onChanged?: () => void | Promise<void> }> = ({
+  member,
+  isMe,
+  onChanged,
+}) => {
+  const has = Boolean(readVoiceprint(member.preferencesJson as Record<string, unknown>));
+  const [state, setState] = useState<'idle' | 'recording' | 'saving' | 'error'>('idle');
+  const [level, setLevel] = useState(0);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const record = async () => {
+    setMsg(null);
+    setState('recording');
+    try {
+      const print = await recordVoiceprint(6000, setLevel);
+      if (!print) {
+        setState('error');
+        setMsg('No te he oído bien. Habla seguido los 6 segundos, cerca del móvil.');
+        return;
+      }
+      setState('saving');
+      const res = await apiFetch(`/api/members/${encodeURIComponent(member.id)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ voiceprint: print }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.error || 'No se pudo guardar.');
+      setState('idle');
+      setMsg('Hecho. En modo grupo te reconoceré cuando hables pulsando el botón.');
+      await onChanged?.();
+    } catch (err) {
+      setState('error');
+      setMsg((err as Error).message || 'No se pudo grabar.');
+    } finally {
+      setLevel(0);
+    }
+  };
+
+  return (
+    <div className="mx-auto mt-3 w-full max-w-xs rounded-2xl border border-white/10 bg-black/30 px-4 py-3 text-left">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[11px] font-medium text-neutral-400">Voz para el modo grupo</p>
+          <p className="text-xs text-neutral-200">{has ? 'SOCIO ya conoce su voz' : 'Aún no la conoce'}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void record()}
+          disabled={state === 'recording' || state === 'saving'}
+          className="flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-white/15 px-3 text-xs font-medium text-white hover:border-[#FF7900]/60 disabled:opacity-60"
+        >
+          <SocioIcon name="voice_id" size={16} className={state === 'recording' ? 'text-[#FF7900]' : ''} />
+          {state === 'recording' ? 'Grabando…' : state === 'saving' ? 'Guardando…' : has ? 'Regrabar' : isMe ? 'Grabar mi voz' : 'Grabar su voz'}
+        </button>
+      </div>
+      {state === 'recording' && (
+        <>
+          <p className="mt-2 text-[11px] text-neutral-400">Habla normal 6 segundos: cuéntale qué tal el día.</p>
+          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
+            <div className="h-full rounded-full bg-[#FF7900] transition-[width] duration-75" style={{ width: `${Math.round(level * 100)}%` }} />
+          </div>
+        </>
+      )}
+      {msg && <p className={`mt-2 text-[11px] ${state === 'error' ? 'text-[#FF5A4E]' : 'text-neutral-400'}`}>{msg}</p>}
+    </div>
+  );
+};
+
 const ProfileDetail: React.FC<{
   member: MemberProfile;
   isMe: boolean;
   canChat: boolean;
   onEdit: () => void;
   onChat: () => void;
-}> = ({ member, isMe, canChat, onEdit, onChat }) => {
+  onChanged?: () => void | Promise<void>;
+}> = ({ member, isMe, canChat, onEdit, onChat, onChanged }) => {
   const look = lookOf(member);
   return (
     <motion.div
@@ -204,6 +305,12 @@ const ProfileDetail: React.FC<{
           <motion.p variants={popItem} className="pt-3 text-sm leading-relaxed text-neutral-400">
             {member.bio || (isMe ? 'Aún no has contado nada de ti. Dale a editar.' : 'Sin bio todavía.')}
           </motion.p>
+          <motion.div variants={popItem}>
+            <FriendshipMeter member={member} />
+          </motion.div>
+          <motion.div variants={popItem}>
+            <VoiceprintRow member={member} isMe={isMe} onChanged={onChanged} />
+          </motion.div>
           <motion.div variants={popItem} className="flex flex-wrap justify-center gap-2 pt-5">
             {canChat && (
               <motion.button

@@ -83,6 +83,7 @@ const TESTABLE_ACTIONS: Array<{ id: CharacterEventId; label: string }> = [
   { id: 'scared', label: 'Cagado de miedo' },
   { id: 'in_love', label: 'Enamorado' },
   { id: 'party', label: 'De fiesta' },
+  { id: 'dizzy', label: 'Mareado' },
 ];
 
 const VOICES: Array<{ name: GeminiVoiceName; desc: string }> = [

@@ -29,6 +29,8 @@ export interface CouplingStepInput {
   mouthSquishOverride?: number;
   faceShakeX?: number;
   faceShakeY?: number;
+  /** Dedo/ratón a seguir con la mirada, normalizado -1..1 (null = no seguir). */
+  pointerGaze?: { x: number; y: number } | null;
 }
 
 export interface CoupledFrameTargets {
@@ -294,6 +296,7 @@ export class AnimationCoupler {
       mouthSquishOverride = 0,
       faceShakeX = 0,
       faceShakeY = 0,
+      pointerGaze = null,
     } = input;
 
     const rawPose: FaceMorphPose = getExpressionPose(activeExpression);
@@ -363,6 +366,12 @@ export class AnimationCoupler {
       const explicitOff = gazeDirectionToOffset(explicitGaze);
       gazeX = explicitOff.x * motionScale;
       gazeY = explicitOff.y * motionScale;
+    } else if (
+      pointerGaze &&
+      (behaviorState === 'IDLE' || behaviorState === 'IDLE_ANIMATION' || behaviorState === 'LISTENING')
+    ) {
+      gazeX = Math.max(-1, Math.min(1, pointerGaze.x)) * 13 * motionScale;
+      gazeY = Math.max(-1, Math.min(1, pointerGaze.y)) * 9 * motionScale;
     } else if (
       behaviorState === 'IDLE' ||
       behaviorState === 'IDLE_ANIMATION' ||

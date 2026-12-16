@@ -4,6 +4,7 @@ import type {
   PersonalityConfigState,
   VoiceRegister,
 } from '../../../shared/types.ts';
+import { INNER_THOUGHT_RULE } from '../features/innerThoughts.ts';
 
 export const MASTER_VOCAL_INSTRUCTION =
   'Native European Spanish male voice, subtle northern Castilian accent. ' +
@@ -67,11 +68,18 @@ export function buildSocioSystemInstruction(params: {
   moodLine?: string | null;
   /** Pista del detector de intención para este turno (shared/intentRouter). Opcional. */
   turnHint?: string | null;
+  /** Bloques extra ya preparados (nivel de colegueo, recordatorios, chat de grupo…). */
+  extraBlocks?: Array<string | null | undefined>;
+  /** Permite pensamientos [[…]] (solo respuestas escritas, nunca voz en directo). */
+  allowThoughts?: boolean;
 }): string {
   const { personality, activeMember, allMembers, retrievedMemories, register = 'normal', channel } = params;
   const turnBlock = [
     params.moodLine ? `ESTADO DE ÁNIMO DE SOCIO AHORA: ${sanitizeMemoryForPrompt(params.moodLine)}` : '',
     params.turnHint ? `LECTURA RÁPIDA DE ESTE TURNO: ${sanitizeMemoryForPrompt(params.turnHint)}` : '',
+    `FECHA Y HORA AHORA (Madrid): ${new Date().toLocaleString('es-ES', { timeZone: 'Europe/Madrid', dateStyle: 'full', timeStyle: 'short' })}.`,
+    ...(params.extraBlocks ?? []).filter((b): b is string => Boolean(b && b.trim())),
+    params.allowThoughts ? INNER_THOUGHT_RULE : '',
   ]
     .filter(Boolean)
     .join('\n');

@@ -13,6 +13,8 @@ interface HistoryDrawerProps {
   onChangeScope: (scope: MemoryScope) => void;
   onSpeakText?: (text: string) => void;
   onSendText?: (text: string) => Promise<void>;
+  /** Enseñarle una foto a SOCIO (se manda con lo escrito como pie). */
+  onSendImage?: (file: File, caption: string) => Promise<void>;
   sendingText?: boolean;
   isOnline?: boolean;
   hasMoreMessages?: boolean;
@@ -33,6 +35,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   onChangeScope,
   onSpeakText,
   onSendText,
+  onSendImage,
   sendingText = false,
   isOnline = true,
   hasMoreMessages = false,
@@ -173,6 +176,31 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
 
         {onSendText && (
           <form onSubmit={handleSubmit} className="flex items-center gap-2 border-t border-white/10 px-4 py-3 bg-[#0A0A0A]">
+            {onSendImage && (
+              <label
+                className={`min-h-[44px] min-w-[44px] flex shrink-0 cursor-pointer items-center justify-center rounded-xl border border-white/10 text-neutral-300 hover:border-[#FF7900]/60 hover:text-[#FF7900] ${
+                  !isOnline || sendingText ? 'pointer-events-none opacity-40' : ''
+                }`}
+                aria-label="Enseñarle una foto a SOCIO"
+                title="Enséñale algo"
+              >
+                <SocioIcon name="camera" size={18} />
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    const caption = draft.trim();
+                    setDraft('');
+                    void onSendImage(file, caption);
+                  }}
+                />
+              </label>
+            )}
             <input
               type="text"
               value={draft}

@@ -128,6 +128,20 @@ export class ColleagueChatStore {
     return rows.map(mapRow).reverse();
   }
 
+  /**
+   * Borra un mensaje y dice si lo ha borrado esta llamada (sirve de «candado» entre
+   * instancias de Vercel: solo quien lo borra entrega el recordatorio).
+   */
+  public async deleteMessage(id: string): Promise<boolean> {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from('colleague_messages').delete().eq('id', id).select('id');
+      if (error) throw new Error(`No se pudo borrar el mensaje: ${error.message}`);
+      return Array.isArray(data) && data.length > 0;
+    }
+    const info = this.sqlite.prepare(`DELETE FROM colleague_messages WHERE id = ?`).run(id);
+    return info.changes > 0;
+  }
+
   /** Last message of every channel this colleague can see (global + their private chats). */
   public async summary(memberId: string | null): Promise<ColleagueChatSummaryItem[]> {
     let rows: Array<Record<string, unknown>>;

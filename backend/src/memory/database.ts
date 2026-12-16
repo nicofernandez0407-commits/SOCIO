@@ -1365,6 +1365,59 @@ export class SocioDatabase {
     return this.getMember(memberId);
   }
 
+  /**
+   * Mezcla claves sueltas en user_profiles.preferences_json (nivel de colegueo, huella de voz…)
+   * sin tocar el resto del perfil. `null` borra la clave.
+   */
+  public patchMemberPreferences(memberId: string, patch: Record<string, unknown>): MemberProfile | null {
+    const current = this.getMember(memberId);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    const prefs: Record<string, unknown> = { ...(current.preferencesJson || {}) };
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null || v === undefined) delete prefs[k];
+      else prefs[k] = v;
+    }
+    const prefsJson = JSON.stringify(prefs);
+    this.db
+      .prepare(
+        `INSERT INTO user_profiles (member_id, bio, preferences_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(member_id) DO UPDATE SET preferences_json = excluded.preferences_json, updated_at = excluded.updated_at`
+      )
+      .run(memberId, current.bio || '', prefsJson, now);
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:user_profiles:prefs:${memberId}:${now}:${Math.random().toString(36).slice(2, 7)}`,
+      opName: 'patchMemberPreferences',
+      tableName: 'user_profiles',
+      operation: 'upsert',
+      conflictCol: 'member_id',
+      payload: { member_id: memberId, bio: current.bio || '', preferences_json: prefsJson, updated_at: now },
+    });
+    return this.getMember(memberId);
+  }
+
+  /** Mensajes de conversación con SOCIO desde una fecha (para el resumen nocturno). */
+  public listMessagesSince(sinceIso: string, limit = 400): Array<{ memberId: string | null; sender: string; text: string; createdAt: string }> {
+    const rows = this.db
+      .prepare(`SELECT member_id, sender, text, created_at FROM messages WHERE created_at >= ? ORDER BY created_at ASC LIMIT ?`)
+      .all(sinceIso, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      memberId: r.member_id ? String(r.member_id) : null,
+      sender: String(r.sender),
+      text: String(r.text ?? ''),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  /** Todos los recuerdos confirmados (uso interno del mantenimiento nocturno, sin filtro de privacidad). */
+  public listAllConfirmedMemories(): MemoryItem[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM memories WHERE group_id = ? AND status = 'confirmed' ORDER BY updated_at DESC`)
+      .all(this.defaultGroupId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMemoryRow(r));
+  }
+
   public removeMember(memberId: string): boolean {
     const now = new Date().toISOString();
     const info = this.db

@@ -42,6 +42,20 @@ import { logoutSocio } from './components/auth/AuthGate.tsx';
 import { ColleaguesPanel } from './components/colegas/ColleaguesPanel.tsx';
 import { ChatPanel, type ChatSummaryItem, countUnread } from './components/colegas/ChatPanel.tsx';
 import { originFromEvent, type RevealOrigin } from './components/colegas/RevealSheet.tsx';
+import { createPortal } from 'react-dom';
+import { isGroupMode } from './utils/apiClient.ts';
+import {
+  ThoughtBubble,
+  type ThoughtData,
+  TimerChips,
+  ToastStack,
+  useSocioTimers,
+  useToasts,
+} from './features/FeatureOverlays.tsx';
+import { useMotionReactions } from './features/useMotionReactions.ts';
+import { usePictureInPicture } from './features/usePictureInPicture.ts';
+import { fileToJpegBase64 } from './features/imageCapture.ts';
+import { computeVoiceprint, decodeToMono, identifySpeaker, readVoiceprint } from './features/voiceprint.ts';
 
 function sanitizeUiErrorMessage(raw: string | null | undefined): string {
   const msg = (raw || '').trim();
@@ -260,6 +274,93 @@ export default function App() {
   }, [pttListening]);
 
   const activeMember = members.find((m) => m.id === activeMemberId) || null;
+
+  // ---------------------------------------------------------------------------
+  // Mejoras sacadas de repos parecidos: pensamientos, nivel de colegueo,
+  // temporizadores/recordatorios, agitar el móvil y ventanita flotante.
+  // ---------------------------------------------------------------------------
+  const [thought, setThought] = useState<ThoughtData | null>(null);
+  const clearThought = useCallback(() => setThought(null), []);
+  const { toasts, push: pushToast } = useToasts();
+  const speakTextRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const { timers, add: addTimer, cancel: cancelTimer } = useSocioTimers((t) => {
+    sharedSoundEngine.play('chime_celebrate', { volume: Math.max(0.4, volume) });
+    dispatchCommandAction('wave');
+    pushToast(`⏰ ¡Ya está lo de ${t.label}!`, true);
+    void speakTextRef.current?.(`¡Eh! Que ya está lo de ${t.label}.`);
+  });
+  const pip = usePictureInPicture();
+  const faceDownRef = useRef(false);
+
+  /** Extras que vienen en la respuesta de SOCIO (texto o voz). */
+  const handleTurnExtras = useCallback(
+    (data: {
+      thought?: string | null;
+      timer?: { seconds: number; label: string } | null;
+      reminder?: { text: string; dueAt: string; forMemberName: string | null } | null;
+      friendship?: { leveledUp?: boolean; level?: number; name?: string } | null;
+    }) => {
+      if (data.thought) setThought({ id: `th_${Date.now()}`, text: data.thought });
+      if (data.timer?.seconds) addTimer(data.timer.seconds, data.timer.label);
+      if (data.reminder) {
+        const when = new Date(data.reminder.dueAt).toLocaleString('es-ES', {
+          weekday: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        pushToast(`Apuntado: ${data.reminder.forMemberName ? `${data.reminder.forMemberName}, ` : ''}${data.reminder.text} · ${when}`);
+      }
+      if (data.friendship?.leveledUp) {
+        pushToast(`🍻 Subes a nivel ${data.friendship.level} con SOCIO: «${data.friendship.name}»`, true);
+        window.setTimeout(() => dispatchCommandAction('celebrate'), 900);
+      }
+    },
+    [addTimer, dispatchCommandAction, pushToast]
+  );
+
+  const motion = useMotionReactions({
+    enabled: !hardwarePureMode,
+    onShake: () => {
+      touchActivity();
+      dispatchCommandAction('dizzy');
+    },
+    onFaceDown: () => {
+      faceDownRef.current = true;
+      sharedSoundEngine.stopAll();
+      setExplicitGaze('center');
+      setExpression('durmiendo');
+      setBehaviorState('SLEEPING');
+    },
+    onFaceUp: () => {
+      if (!faceDownRef.current) return;
+      faceDownRef.current = false;
+      touchActivity();
+      setBehaviorState('IDLE');
+      setExpression('sorprendido');
+      window.setTimeout(() => setExpression('normal'), 1400);
+    },
+  });
+
+  /** En modo grupo, intenta saber quién ha hablado por su huella de voz. */
+  const identifyGroupSpeaker = useCallback(
+    async (wavBase64: string, mimeType: string): Promise<string | null> => {
+      if (!isGroupMode() && activeMemberId) return null;
+      const candidates = members
+        .map((m) => ({ memberId: m.id, voiceprint: readVoiceprint(m.preferencesJson) }))
+        .filter((c): c is { memberId: string; voiceprint: number[] } => Boolean(c.voiceprint));
+      if (candidates.length === 0) return null;
+      try {
+        const { samples, sampleRate } = await decodeToMono({ base64: wavBase64, mimeType });
+        const print = computeVoiceprint(samples, sampleRate);
+        if (!print) return null;
+        return identifySpeaker(print, candidates)?.memberId ?? null;
+      } catch {
+        return null;
+      }
+    },
+    [activeMemberId, members]
+  );
   const myChatMemberId = getAuthSession()?.memberId ?? null;
 
   const handleChatSummary = useCallback(
@@ -568,11 +669,16 @@ export default function App() {
 
       try {
         const shouldSpeak = volume > 0.02;
+        const recognizedId = await identifyGroupSpeaker(wavBase64, mimeType);
+        if (recognizedId) {
+          const who = members.find((m) => m.id === recognizedId);
+          if (who) pushToast(`Te he reconocido la voz, ${who.displayName}`);
+        }
         const res = await apiFetch('/api/voice-turn', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            memberId: activeMemberId,
+            memberId: recognizedId ?? activeMemberId,
             deviceId: deviceIdRef.current,
             scope,
             audioBase64: wavBase64,
@@ -602,6 +708,7 @@ export default function App() {
             data.characterAction.executionId
           );
         }
+        handleTurnExtras(data);
 
         const hasAudio = Boolean(data.audio?.wavBase64);
         const showBubble = resolveSpeechBubbleVisibility({
@@ -652,6 +759,10 @@ export default function App() {
       activeMemberId,
       applyReactionPlan,
       dispatchCommandAction,
+      handleTurnExtras,
+      identifyGroupSpeaker,
+      members,
+      pushToast,
       hardwarePureMode,
       refreshState,
       scope,
@@ -1098,13 +1209,14 @@ export default function App() {
         sharedSoundEngine.stopAll();
         setSmokingTouchAbortSignal((n) => n + 1);
       }
+      void motion.requestPermission();
       touch.handlePointerDown(e);
     },
-    [isCharacterEventActive, isSmokingActive, touch]
+    [isCharacterEventActive, isSmokingActive, motion, touch]
   );
 
-  const handleSendText = async (text: string) => {
-    const trimmed = text.trim();
+  const handleSendText = async (text: string, image?: { base64: string; mimeType: string } | null) => {
+    const trimmed = text.trim() || (image ? '¿Qué te parece esto?' : '');
     if (!trimmed || sendingText || !isOnline) return;
 
     sharedSoundEngine.stopAll();
@@ -1130,10 +1242,12 @@ export default function App() {
           scope,
           text: trimmed,
           withAudio: shouldSpeak,
+          ...(image ? { imageBase64: image.base64, imageMimeType: image.mimeType } : {}),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error respondiendo');
+      handleTurnExtras(data);
 
       setLastRetryTurn(null);
       if (data.pendingMemories) setPendingMemories(data.pendingMemories);
@@ -1188,6 +1302,16 @@ export default function App() {
     }
   };
 
+  const handleSendImage = async (file: File, caption: string) => {
+    try {
+      const img = await fileToJpegBase64(file);
+      setThought({ id: `th_${Date.now()}`, text: 'a ver qué me enseña este…' });
+      await handleSendText(caption, img);
+    } catch (err) {
+      setErrorBanner(sanitizeUiErrorMessage((err as Error).message));
+    }
+  };
+
   const handleRetryLastTurn = async () => {
     if (!lastRetryTurn || sendingVoice || sendingText) return;
     if (lastRetryTurn.kind === 'voice') {
@@ -1223,6 +1347,8 @@ export default function App() {
       });
     }
   };
+
+  speakTextRef.current = handleSpeakText;
 
   const handlePreviewExpression = (expr: SocioExpression) => {
     touchActivity();
@@ -1261,11 +1387,69 @@ export default function App() {
     }
   };
 
+  const faceElement = (
+    <FaceAnimationEngine
+      expression={expression}
+      behaviorState={behaviorState}
+      explicitGaze={explicitGaze}
+      touchReaction={touchReaction}
+      mouthOpenness={mouthOpenness}
+      inputLevel={inputLevel}
+      lastActivityTs={lastActivityTs}
+      circularBezel={circularBezel}
+      hardwarePureMode={hardwarePureMode}
+      smokingConfig={smokingConfig}
+      isPlayingAudio={isPlayingAudioRef.current}
+      isMicActive={pttListening || micActive || liveConnected || liveConnecting}
+      hasPendingResponse={sendingText || sendingVoice}
+      talkButtonState={
+        sendingVoice ? 'processing' : pttListening || micActive ? 'listening' : 'idle'
+      }
+      onToggleTalkButton={handleToggleTalkButton}
+      handsFree={handsFree}
+      onToggleHandsFree={handleToggleHandsFree}
+      smokingTestSignal={smokingTestSignal}
+      smokingInterruptSignal={smokingInterruptSignal}
+      smokingTouchAbortSignal={smokingTouchAbortSignal}
+      activeCommandAction={activeCommandAction}
+      librarySyncSignal={librarySyncSignal}
+      soundVolume={volume}
+      soundMuted={volume <= 0.02}
+      allowProps={!smokingConfig.screenOff}
+      onSmokingPhaseChange={setSmokingPhase}
+      onCharacterEventPhase={setActiveCharacterEventId}
+      onRestModeChange={(resting) => {
+        if (resting && behaviorState === 'IDLE') {
+          setBehaviorState('REST_MODE');
+        } else if (!resting && behaviorState === 'REST_MODE') {
+          setBehaviorState('IDLE');
+        }
+      }}
+      onTapFace={touch.handleTap}
+      onPointerDown={handleFacePointerDown}
+      onPointerMove={touch.handlePointerMove}
+      onPointerUpOrCancel={touch.handlePointerUpOrCancel}
+    />
+  );
+
   return (
     <div className="relative flex h-[100dvh] w-full items-center justify-center bg-black text-white overflow-hidden">
       {/* Subtle corner drawer triggers visible on mobile (opacity-45 -> 100 on touch/hover/focus) */}
       {!hardwarePureMode && (
         <div className="socio-topbar fixed top-3 right-3 z-20 flex items-center gap-1 opacity-45 hover:opacity-100 active:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
+          {pip.supported && (
+            <button
+              type="button"
+              onClick={() => (pip.pipWindow ? pip.close() : void pip.open())}
+              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-white/10 hover:text-white ${
+                pip.pipWindow ? 'text-[#FF7900]' : 'text-neutral-300'
+              }`}
+              aria-label={pip.pipWindow ? 'Volver a traer a SOCIO' : 'Sacar a SOCIO a una ventanita flotante'}
+              title={pip.pipWindow ? 'Traer a SOCIO de vuelta' : 'Ventanita flotante'}
+            >
+              <SocioIcon name="pip" size={18} />
+            </button>
+          )}
           <button
             type="button"
             onClick={(e) => setChatPanel({ open: true, origin: originFromEvent(e), peerId: null })}
@@ -1323,6 +1507,9 @@ export default function App() {
       {!hardwarePureMode && (
         <SpeechBubble bubble={degradedBubble} onDismiss={() => setDegradedBubble(null)} />
       )}
+      {!hardwarePureMode && !degradedBubble && <ThoughtBubble thought={thought} onDone={clearThought} />}
+      {!hardwarePureMode && <ToastStack toasts={toasts} />}
+      {!hardwarePureMode && <TimerChips timers={timers} onCancel={cancelTimer} />}
 
       {/* Aviso limpio cuando incluso el modelo de respaldo está saturado tras reintentos */}
       {errorBanner && !hardwarePureMode && !degradedBubble && (
@@ -1351,49 +1538,27 @@ export default function App() {
         </div>
       )}
 
-      {/* Minimalist 3-Element Face Canvas (#000000 + LeftEye + RightEye + Mouth) */}
-      <FaceAnimationEngine
-        expression={expression}
-        behaviorState={behaviorState}
-        explicitGaze={explicitGaze}
-        touchReaction={touchReaction}
-        mouthOpenness={mouthOpenness}
-        inputLevel={inputLevel}
-        lastActivityTs={lastActivityTs}
-        circularBezel={circularBezel}
-        hardwarePureMode={hardwarePureMode}
-        smokingConfig={smokingConfig}
-        isPlayingAudio={isPlayingAudioRef.current}
-        isMicActive={pttListening || micActive || liveConnected || liveConnecting}
-        hasPendingResponse={sendingText || sendingVoice}
-        talkButtonState={
-          sendingVoice ? 'processing' : pttListening || micActive ? 'listening' : 'idle'
-        }
-        onToggleTalkButton={handleToggleTalkButton}
-        handsFree={handsFree}
-        onToggleHandsFree={handleToggleHandsFree}
-        smokingTestSignal={smokingTestSignal}
-        smokingInterruptSignal={smokingInterruptSignal}
-        smokingTouchAbortSignal={smokingTouchAbortSignal}
-        activeCommandAction={activeCommandAction}
-        librarySyncSignal={librarySyncSignal}
-        soundVolume={volume}
-        soundMuted={volume <= 0.02}
-        allowProps={!smokingConfig.screenOff}
-        onSmokingPhaseChange={setSmokingPhase}
-        onCharacterEventPhase={setActiveCharacterEventId}
-        onRestModeChange={(resting) => {
-          if (resting && behaviorState === 'IDLE') {
-            setBehaviorState('REST_MODE');
-          } else if (!resting && behaviorState === 'REST_MODE') {
-            setBehaviorState('IDLE');
-          }
-        }}
-        onTapFace={touch.handleTap}
-        onPointerDown={handleFacePointerDown}
-        onPointerMove={touch.handlePointerMove}
-        onPointerUpOrCancel={touch.handlePointerUpOrCancel}
-      />
+      {/* Minimalist 3-Element Face Canvas (#000000 + LeftEye + RightEye + Mouth).
+          Con la ventanita flotante abierta, la cara se pinta allí (portal). */}
+      {pip.pipWindow ? (
+        <>
+          {createPortal(
+            <div className="relative flex h-screen w-screen items-center justify-center overflow-hidden bg-black text-white">
+              {faceElement}
+            </div>,
+            pip.pipWindow.document.body
+          )}
+          <button
+            type="button"
+            onClick={pip.close}
+            className="rounded-2xl border border-white/10 px-5 py-4 text-sm text-neutral-400 hover:border-[#FF7900]/50 hover:text-white"
+          >
+            SOCIO está en la ventanita flotante · tócame para traerle
+          </button>
+        </>
+      ) : (
+        faceElement
+      )}
 
       {/* Preserved Drawers (Gemini Chat, Collective/Private Memory, Group Profiles, Voice Lab & Settings) */}
       <AnimatePresence>
@@ -1408,6 +1573,7 @@ export default function App() {
         onChangeScope={setScope}
         onSpeakText={handleSpeakText}
         onSendText={handleSendText}
+        onSendImage={handleSendImage}
         sendingText={sendingText}
         isOnline={isOnline}
         hasMoreMessages={messagesHasMore}

@@ -464,6 +464,8 @@ export function createSocioRobotScene(): SocioRobotScene {
       sickTint: fx?.sickTint ?? 0,
       heartEyes: fx?.heartEyes ?? 0,
       heartBeat: fx?.heartBeat ?? 0,
+      spiralEyes: fx?.spiralEyes ?? 0,
+      time: fx?.time ?? 0,
     });
     faceTex.needsUpdate = true;
 

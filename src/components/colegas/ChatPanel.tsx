@@ -273,6 +273,8 @@ const Conversation: React.FC<{
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [socioTyping, setSocioTyping] = useState(false);
+  // Mi mensaje se ve al momento mientras el servidor decide si SOCIO se mete
+  const [pendingText, setPendingText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastAtRef = useRef<string | null>(null);
@@ -326,6 +328,7 @@ const Conversation: React.FC<{
     if (!text || sending) return;
     setDraft('');
     setSending(true);
+    setPendingText(text);
     const mentionsSocio = channel === GLOBAL_CHANNEL && /\bsocio\b/i.test(text);
     if (mentionsSocio) setSocioTyping(true);
     try {
@@ -336,7 +339,7 @@ const Conversation: React.FC<{
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || 'No se pudo enviar.');
-      merge([data.message, data.socioMessage].filter(Boolean));
+      merge([data.message, data.socioMessage, data.socioThought].filter(Boolean));
       if (data.characterAction?.eventId) {
         window.setTimeout(
           () => onSocioAction(data.characterAction.eventId as CharacterEventId, data.characterAction.executionId),
@@ -349,6 +352,7 @@ const Conversation: React.FC<{
     } finally {
       setSending(false);
       setSocioTyping(false);
+      setPendingText(null);
     }
   };
 
@@ -373,7 +377,7 @@ const Conversation: React.FC<{
             <p className="max-w-xs text-sm text-neutral-400">
               {peer
                 ? `Aquí empieza tu privado con ${peer.displayName}. Nadie más lo ve.`
-                : 'Sala de todos. Escribe «socio, …» y SOCIO se mete en la conversación.'}
+                : 'Sala de todos. SOCIO lee el chat y se mete cuando le da la gana (y si le nombras, contesta seguro).'}
             </p>
           </motion.div>
         )}
@@ -414,13 +418,32 @@ const Conversation: React.FC<{
                           : 'rounded-bl-md bg-white/[0.08] text-white'
                     }`}
                   >
-                    {m.text}
+                    {m.senderKind === 'socio' && m.text.startsWith('💭') ? (
+                      <span className="italic text-neutral-400" title="Lo que SOCIO piensa y no dice">
+                        {m.text}
+                      </span>
+                    ) : (
+                      m.text
+                    )}
                   </div>
                   <span className="mt-0.5 px-1 text-[10px] text-neutral-600">{timeLabel(m.createdAt)}</span>
                 </div>
               </motion.div>
             );
           })}
+          {pendingText && (
+            <motion.div
+              key="pending-mine"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 0.7, y: 0 }}
+              exit={{ opacity: 0 }}
+              className="flex justify-end pt-2"
+            >
+              <div className="max-w-[78%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[#FF7900] px-3.5 py-2 text-sm leading-snug text-black">
+                {pendingText}
+              </div>
+            </motion.div>
+          )}
           {socioTyping && (
             <motion.div
               key="socio-typing"
