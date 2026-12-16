@@ -123,6 +123,28 @@ export class CharacterSoundEngine {
       case 'yawn_sigh':
         this.playToneSweep(ctx, t0, 340, 195, 0.34, baseGain * 0.5, 'sine');
         break;
+      case 'retch':
+        // arcada: gruñido grave que sube + chapoteo
+        this.playToneSweep(ctx, t0, 120, 210, 0.28, baseGain * 0.7, 'sawtooth');
+        this.playNoiseBurst(ctx, t0 + 0.2, 0.32, baseGain * 0.6, 300, 1400);
+        break;
+      case 'thud':
+        this.playToneSweep(ctx, t0, 140, 48, 0.3, baseGain * 0.95, 'sine');
+        this.playNoiseBurst(ctx, t0, 0.08, baseGain * 0.5, 200, 700);
+        break;
+      case 'heartbeat':
+        this.playToneSweep(ctx, t0, 75, 55, 0.12, baseGain * 0.9, 'sine');
+        this.playToneSweep(ctx, t0 + 0.17, 70, 52, 0.1, baseGain * 0.7, 'sine');
+        break;
+      case 'shiver':
+        for (let i = 0; i < 6; i++) {
+          this.playToneSweep(ctx, t0 + i * 0.05, 820, 760, 0.035, baseGain * 0.35, 'square');
+        }
+        break;
+      case 'party_beat':
+        this.playToneSweep(ctx, t0, 150, 50, 0.16, baseGain * 0.8, 'sine');
+        this.playNoiseBurst(ctx, t0 + 0.24, 0.04, baseGain * 0.25, 6000, 9000);
+        break;
     }
 
     return true;

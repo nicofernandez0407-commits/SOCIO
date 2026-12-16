@@ -28,6 +28,8 @@ import {
   type SupabaseMinimalClient,
   SupabasePersistenceAdapter,
 } from './supabaseSync.ts';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { ColleagueChatStore } from '../chat/colleagueChat.ts';
 
 export function resolveDefaultDbPath(env: NodeJS.ProcessEnv = process.env): string {
   if (env.SOCIO_DB_PATH?.trim()) {
@@ -64,6 +66,7 @@ export class SocioDatabase {
   public readonly defaultGroupId = 'group_principal';
   private activeAudioDeviceIdCache: string | null = null;
   private supabase: SupabasePersistenceAdapter | null = null;
+  public readonly colleagueChat: ColleagueChatStore;
 
   constructor(
     dbPath: string = resolveDefaultDbPath(),
@@ -87,6 +90,7 @@ export class SocioDatabase {
     this.initSchema();
     this.seedDefaults();
 
+    let chatCloudClient: SupabaseClient | null = null;
     if (opts?.supabaseClient !== undefined) {
       this.supabase = opts.supabaseClient
         ? new SupabasePersistenceAdapter(opts.supabaseClient)
@@ -94,11 +98,13 @@ export class SocioDatabase {
     } else if (dbPath !== ':memory:') {
       const client = createSupabaseAdminClient();
       if (client) {
+        chatCloudClient = client;
         this.supabase = new SupabasePersistenceAdapter(
           client as unknown as SupabaseMinimalClient
         );
       }
     }
+    this.colleagueChat = new ColleagueChatStore(this.db, chatCloudClient);
   }
 
   public getStorageMode(): 'supabase' | 'sqlite_local' {
@@ -1295,6 +1301,68 @@ export class SocioDatabase {
       return member;
     });
     return tx();
+  }
+
+  /** Edita el perfil de un colega (nombre, mote, bio y aspecto: emoji, color, estado). */
+  public updateMember(
+    memberId: string,
+    patch: {
+      displayName?: string;
+      nickname?: string;
+      bio?: string;
+      look?: { emoji?: string; color?: string; statusText?: string };
+    }
+  ): MemberProfile | null {
+    const current = this.getMember(memberId);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : undefined);
+
+    const displayName = clean(patch.displayName, 40) || current.displayName;
+    const nickname = clean(patch.nickname, 40) || current.nickname;
+    const bio = patch.bio !== undefined ? clean(patch.bio, 400) ?? current.bio : current.bio;
+
+    const prefs: Record<string, unknown> = { ...(current.preferencesJson || {}) };
+    if (patch.look) {
+      const emoji = clean(patch.look.emoji, 8);
+      const color = clean(patch.look.color, 9);
+      const statusText = clean(patch.look.statusText, 60);
+      if (emoji !== undefined) prefs.emoji = emoji;
+      if (color !== undefined && (color === '' || /^#[0-9a-fA-F]{6}$/.test(color))) prefs.color = color;
+      if (statusText !== undefined) prefs.statusText = statusText;
+    }
+    const prefsJson = JSON.stringify(prefs);
+
+    this.db
+      .prepare(`UPDATE members SET display_name = ?, nickname = ?, updated_at = ? WHERE id = ?`)
+      .run(displayName, nickname, now, memberId);
+    this.db
+      .prepare(
+        `INSERT INTO user_profiles (member_id, bio, preferences_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(member_id) DO UPDATE SET bio = excluded.bio, preferences_json = excluded.preferences_json, updated_at = excluded.updated_at`
+      )
+      .run(memberId, bio, prefsJson, now);
+
+    this.enqueueSyncStep({
+      idempotencyKey: `update:members:profile:${memberId}:${now}`,
+      opName: 'updateMember.member',
+      tableName: 'members',
+      operation: 'update_eq',
+      matchCol: 'id',
+      matchVal: memberId,
+      payload: { display_name: displayName, nickname, updated_at: now },
+    });
+    this.enqueueSyncStep({
+      idempotencyKey: `upsert:user_profiles:${memberId}:${now}`,
+      opName: 'updateMember.profile',
+      tableName: 'user_profiles',
+      operation: 'upsert',
+      conflictCol: 'member_id',
+      payload: { member_id: memberId, bio, preferences_json: prefsJson, updated_at: now },
+    });
+    this.logEvent('member_updated', { displayName, nickname }, memberId);
+    return this.getMember(memberId);
   }
 
   public removeMember(memberId: string): boolean {

@@ -53,6 +53,8 @@ import { ObjectRenderer } from './ObjectRenderer.tsx';
 import { RightEye } from './RightEye.tsx';
 import { SocioIcon } from '../icons/SocioIcons.tsx';
 import type { Socio3DAvatarHandle, Socio3DLiveInputs } from '../avatar3d/Socio3DAvatar.tsx';
+import type { StateFxFrame } from '../../engine/stateFx.ts';
+import { StateFxBackdrop, StateFxOverlay } from './StateFxOverlay.tsx';
 import { loadAvatarStyle, saveAvatarStyle, type AvatarStyle } from '../avatar3d/avatarStyle.ts';
 
 // Three.js is only downloaded when the 3D body is actually shown.
@@ -111,6 +113,7 @@ interface OverlayRenderBundle {
   smokingFrame: SmokingRenderFrame | null;
   handPose: HandPoseState | null;
   objectState: ActiveObjectRenderState | null;
+  stateFx?: StateFxFrame | null;
 }
 
 export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
@@ -181,6 +184,9 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
     setAvatarStyle('2d');
   }, []);
   const lastOverlayCommitRef = useRef<number>(0);
+  // Whole-face transform for the state animations (sway, fall, green tint, dim)
+  const faceFxGroupRef = useRef<SVGGElement>(null);
+  const sickMatrixRef = useRef<SVGFEColorMatrixElement>(null);
 
   // Imperative SVG DOM handles -> 60fps geometry updates bypass React VDOM reconciliation completely
   const leftEyeHandlesRef = useRef<EyeDomHandles>(INITIAL_EYE_HANDLES());
@@ -596,7 +602,8 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
       const anyOverlayActive =
         nextSmokingFrame.active ||
         eventOut.handPose.visible ||
-        eventOut.objectState.visible;
+        eventOut.objectState.visible ||
+        Boolean(eventOut.stateFx.id);
 
       const isPowerSaveTick =
         (arbitratedState === 'SLEEPING' ||
@@ -620,6 +627,30 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
       live.faceShakeX = eventOut.faceShakeX;
       live.faceShakeY = eventOut.faceShakeY;
       live.eventId = eventOut.active ? eventOut.eventId : null;
+      live.stateFx = eventOut.stateFx;
+
+      const fx = eventOut.stateFx;
+      const fxGroup = faceFxGroupRef.current;
+      if (fxGroup) {
+        const hasFx = Boolean(fx.id) || Math.abs(fx.tiltDeg) > 0.05 || Math.abs(fx.swayX) > 0.05;
+        fxGroup.setAttribute(
+          'transform',
+          hasFx
+            ? `translate(${fx.swayX.toFixed(1)} ${(fx.dropY - fx.bounce).toFixed(1)}) rotate(${fx.tiltDeg.toFixed(2)} 233 260)`
+            : ''
+        );
+        fxGroup.setAttribute('opacity', (1 - fx.dim).toFixed(2));
+        if (fx.sickTint > 0.01) {
+          const k = fx.sickTint;
+          sickMatrixRef.current?.setAttribute(
+            'values',
+            `${(1 - 0.45 * k).toFixed(3)} 0 0 0 0  0 1 0 0 0  0 0 ${(1 - 0.6 * k).toFixed(3)} 0 0  0 0 0 1 0`
+          );
+          fxGroup.setAttribute('filter', 'url(#socio-sick-tint)');
+        } else {
+          fxGroup.removeAttribute('filter');
+        }
+      }
 
       if (now - lastDrawTime >= minDrawInterval) {
         lastDrawTime = now;
@@ -635,6 +666,7 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
               smokingFrame: nextSmokingFrame.active ? nextSmokingFrame : null,
               handPose: eventOut.handPose.visible ? { ...eventOut.handPose } : null,
               objectState: eventOut.objectState.visible ? { ...eventOut.objectState } : null,
+              stateFx: eventOut.stateFx.id ? eventOut.stateFx : null,
             });
           }
         } else if (lastOverlayActiveRef.current) {
@@ -688,17 +720,26 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
       )}
       <svg viewBox="0 0 466 466" className={`w-full h-full bg-black ${use3D ? 'invisible' : ''}`}>
         <rect x="0" y="0" width="466" height="466" fill="#000000" />
+        <defs>
+          <filter id="socio-sick-tint" colorInterpolationFilters="sRGB">
+            <feColorMatrix ref={sickMatrixRef} type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0" />
+          </filter>
+        </defs>
         {!smokingConfig.screenOff && (
           <>
-            <LeftEye pose={EXPRESSION_PRESETS.normal.pose.leftEye} handlesRef={leftEyeHandlesRef} />
-            <RightEye pose={EXPRESSION_PRESETS.normal.pose.rightEye} handlesRef={rightEyeHandlesRef} />
-            <Mouth pose={EXPRESSION_PRESETS.normal.pose.mouth} handlesRef={mouthHandlesRef} />
-            <ObjectRenderer objectState={overlay.objectState} />
-            <CigaretteRenderer
-              frame={overlay.smokingFrame}
-              mouthPose={springRef.current?.pose.mouth ?? EXPRESSION_PRESETS.normal.pose.mouth}
-            />
-            <HandRenderer pose={overlay.handPose} />
+            <StateFxBackdrop fx={overlay.stateFx ?? null} />
+            <g ref={faceFxGroupRef}>
+              <LeftEye pose={EXPRESSION_PRESETS.normal.pose.leftEye} handlesRef={leftEyeHandlesRef} />
+              <RightEye pose={EXPRESSION_PRESETS.normal.pose.rightEye} handlesRef={rightEyeHandlesRef} />
+              <Mouth pose={EXPRESSION_PRESETS.normal.pose.mouth} handlesRef={mouthHandlesRef} />
+              <StateFxOverlay fx={overlay.stateFx ?? null} />
+              <ObjectRenderer objectState={overlay.objectState} />
+              <CigaretteRenderer
+                frame={overlay.smokingFrame}
+                mouthPose={springRef.current?.pose.mouth ?? EXPRESSION_PRESETS.normal.pose.mouth}
+              />
+              <HandRenderer pose={overlay.handPose} />
+            </g>
           </>
         )}
       </svg>
