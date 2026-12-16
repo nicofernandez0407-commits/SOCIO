@@ -52,7 +52,7 @@ export interface ColleagueChatSummaryItem {
 export class ColleagueChatStore {
   constructor(
     private readonly sqlite: Database.Database,
-    private readonly supabase: SupabaseClient | null
+    private supabase: SupabaseClient | null
   ) {
     this.sqlite.exec(`
       CREATE TABLE IF NOT EXISTS colleague_messages (
@@ -65,6 +65,11 @@ export class ColleagueChatStore {
       );
       CREATE INDEX IF NOT EXISTS idx_colleague_messages_channel ON colleague_messages(channel, created_at);
     `);
+  }
+
+  /** Pasa a guardar el chat en SQLite local (la clave de Supabase no tiene permisos). */
+  public disableCloud(): void {
+    this.supabase = null;
   }
 
   public isCloud(): boolean {

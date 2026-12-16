@@ -198,7 +198,9 @@ export function parseRetryDelayMs(rawMessage: string): number {
 }
 
 export function markModelExhausted(model: string, retryDelayMs: number, nowMs = Date.now()): void {
-  const capped = Math.min(Math.max(retryDelayMs, 15_000), 15 * 60_000);
+  // Hasta 6 h: los límites diarios del plan gratuito piden esperar horas, y llamar
+  // antes solo gasta tiempo y llena el log de errores 429.
+  const capped = Math.min(Math.max(retryDelayMs, 15_000), 6 * 60 * 60_000);
   modelCooldownUntil.set(model, nowMs + capped);
 }
 
@@ -210,6 +212,11 @@ export function isModelCoolingDown(model: string, nowMs = Date.now()): boolean {
     return false;
   }
   return true;
+}
+
+/** true si todos los modelos indicados están sin cuota ahora mismo. */
+export function allModelsCoolingDown(models: string[], nowMs = Date.now()): boolean {
+  return models.length > 0 && models.every((m) => isModelCoolingDown(m, nowMs));
 }
 
 export function resetModelCooldowns(): void {

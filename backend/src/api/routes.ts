@@ -728,7 +728,10 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
             });
           } catch (ttsErr) {
             const info = parseGeminiErrorInfo(ttsErr);
-            console.warn('Optional TTS failed, returning text reply:', info.rawMessage || (ttsErr as Error).message);
+            // Sin cuota/saturado es algo esperado (el cliente habla con la voz del navegador):
+            // se registra como aviso normal para no marcarlo como error del código.
+            const logTts = ttsErr instanceof SocioGeminiUnavailableError ? console.log : console.warn;
+            logTts('Voz de Gemini no disponible, respuesta en texto + voz del navegador:', info.rawMessage || (ttsErr as Error).message);
             ttsWarning = info.friendlyMessage;
             audioDegraded = true;
             degradedReason = 'tts_unavailable';
@@ -894,7 +897,9 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         voiceName: selectedVoice,
       });
     } catch (err) {
-      console.error('TTS error:', err);
+      // Cuota agotada o saturación: aviso corto (el cliente usa la voz del navegador).
+      if (err instanceof SocioGeminiUnavailableError) console.log('TTS no disponible:', err.message);
+      else console.error('TTS error:', err);
       sendGeminiRouteError(res, err, 'Error al generar voz con Gemini TTS.');
     }
   });

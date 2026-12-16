@@ -55,6 +55,7 @@ import {
 import { useMotionReactions } from './features/useMotionReactions.ts';
 import { usePictureInPicture } from './features/usePictureInPicture.ts';
 import { fileToJpegBase64 } from './features/imageCapture.ts';
+import { browserVoiceAvailable, speakWithBrowserVoice } from './features/browserVoice.ts';
 import { computeVoiceprint, decodeToMono, identifySpeaker, readVoiceprint } from './features/voiceprint.ts';
 
 function sanitizeUiErrorMessage(raw: string | null | undefined): string {
@@ -283,6 +284,9 @@ export default function App() {
   const clearThought = useCallback(() => setThought(null), []);
   const { toasts, push: pushToast } = useToasts();
   const speakTextRef = useRef<((text: string) => Promise<void>) | null>(null);
+  // Nivel de boca de la voz de reserva del navegador (cuando Gemini TTS no tiene cuota).
+  const browserVoiceLevelRef = useRef(0);
+  const speakWithFallbackVoiceRef = useRef<((text: string) => Promise<void>) | null>(null);
   const { timers, add: addTimer, cancel: cancelTimer } = useSocioTimers((t) => {
     sharedSoundEngine.play('chime_celebrate', { volume: Math.max(0.4, volume) });
     dispatchCommandAction('wave');
@@ -395,7 +399,7 @@ export default function App() {
     const sync = new AudioSyncController();
     audioSyncRef.current = sync;
     sync.subscribe(({ outputRms, inputRms, isPlaying, vadActive }) => {
-      setMouthOpenness(outputRms);
+      setMouthOpenness(Math.max(outputRms, browserVoiceLevelRef.current));
       setInputLevel(inputRms);
       isPlayingAudioRef.current = isPlaying;
       vadActiveRef.current = vadActive;
@@ -743,6 +747,8 @@ export default function App() {
         if (hasAudio) {
           setBehaviorState('SPEAKING');
           await audioSyncRef.current?.playWavBase64(data.audio.wavBase64);
+        } else if (data.audioDegraded && data.message?.text) {
+          await speakWithFallbackVoiceRef.current?.(data.message.text);
         }
         await refreshState();
         return true;
@@ -1291,6 +1297,8 @@ export default function App() {
       if (hasAudio) {
         setBehaviorState('SPEAKING');
         await audioSyncRef.current?.playWavBase64(data.audio.wavBase64);
+      } else if (data.audioDegraded && data.message?.text) {
+        await speakWithFallbackVoiceRef.current?.(data.message.text);
       }
       await refreshState();
     } catch (err) {
@@ -1345,8 +1353,25 @@ export default function App() {
         reason: sanitizeUiErrorMessage((err as Error).message),
         createdAt: Date.now(),
       });
+      await speakWithFallbackVoiceRef.current?.(text);
     }
   };
+
+  /** Habla con la voz del navegador cuando la de Gemini no está disponible. */
+  const speakWithFallbackVoice = async (text: string) => {
+    if (hardwarePureMode || !browserVoiceAvailable()) return;
+    setBehaviorState('SPEAKING');
+    try {
+      await speakWithBrowserVoice(text, (level) => {
+        browserVoiceLevelRef.current = level;
+        setMouthOpenness(level);
+      });
+    } finally {
+      browserVoiceLevelRef.current = 0;
+      setBehaviorState('IDLE');
+    }
+  };
+  speakWithFallbackVoiceRef.current = speakWithFallbackVoice;
 
   speakTextRef.current = handleSpeakText;
 
