@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
+import { DrawerShell } from '../ui/DrawerShell.tsx';
 import {
   VOICE_COMPARISON_PHRASES,
   type CharacterEventId,
@@ -231,8 +233,12 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm">
-      <div className="flex h-full w-full max-w-lg flex-col border-l border-white/10 bg-[#0D0D0D] text-white">
+    <DrawerShell
+      side="right"
+      onClose={onClose}
+      className="max-w-lg"
+      outside={<IconCatalogPanel open={showIconCatalog} onClose={() => setShowIconCatalog(false)} />}
+    >
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <h2 className="font-display text-lg font-bold tracking-tight">Grupo, Voz y Ajustes</h2>
           <button
@@ -256,18 +262,23 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
               key={t.id}
               type="button"
               onClick={() => setTab(t.id as typeof tab)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                tab === t.id
-                  ? 'bg-[#FF7900] text-[#080808] font-semibold'
-                  : 'text-neutral-400 hover:text-white hover:bg-white/5'
+              className={`relative px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                tab === t.id ? 'text-[#080808] font-semibold' : 'text-neutral-400 hover:text-white hover:bg-white/5'
               }`}
             >
-              {t.label}
+              {tab === t.id && (
+                <motion.span
+                  layoutId="settings-tab-pill"
+                  className="absolute inset-0 rounded-lg bg-[#FF7900]"
+                  transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                />
+              )}
+              <span className="relative">{t.label}</span>
             </button>
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
+        <div key={tab} className="socio-tab-swap flex-1 overflow-y-auto px-5 py-4 space-y-6">
           {/* TAB 1: MEMBERS */}
           {tab === 'members' && (
             <div className="space-y-5">
@@ -985,9 +996,6 @@ export const VoiceLabAndSettingsDrawer: React.FC<VoiceLabAndSettingsDrawerProps>
             </div>
           )}
         </div>
-      </div>
-
-      <IconCatalogPanel open={showIconCatalog} onClose={() => setShowIconCatalog(false)} />
-    </div>
+    </DrawerShell>
   );
 };

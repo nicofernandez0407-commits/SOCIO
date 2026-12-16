@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import {
   DEFAULT_SMOKING_CONFIG,
   type CharacterEventId,
@@ -1264,7 +1265,7 @@ export default function App() {
     <div className="relative flex h-[100dvh] w-full items-center justify-center bg-black text-white overflow-hidden">
       {/* Subtle corner drawer triggers visible on mobile (opacity-45 -> 100 on touch/hover/focus) */}
       {!hardwarePureMode && (
-        <div className="fixed top-3 right-3 z-20 flex items-center gap-1 opacity-45 hover:opacity-100 active:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
+        <div className="socio-topbar fixed top-3 right-3 z-20 flex items-center gap-1 opacity-45 hover:opacity-100 active:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
           <button
             type="button"
             onClick={(e) => setChatPanel({ open: true, origin: originFromEvent(e), peerId: null })}
@@ -1395,7 +1396,10 @@ export default function App() {
       />
 
       {/* Preserved Drawers (Gemini Chat, Collective/Private Memory, Group Profiles, Voice Lab & Settings) */}
+      <AnimatePresence>
+        {openDrawer === 'history' && (
       <HistoryDrawer
+        key="history"
         open={openDrawer === 'history'}
         onClose={() => setOpenDrawer('none')}
         messages={messages}
@@ -1409,7 +1413,11 @@ export default function App() {
         hasMoreMessages={messagesHasMore}
         loadingMoreMessages={loadingMoreMessages}
         onLoadOlderMessages={loadOlderMessages}
+        members={members}
+        activeMember={activeMember}
       />
+        )}
+      </AnimatePresence>
 
       {!hardwarePureMode && (
         <>
@@ -1439,7 +1447,10 @@ export default function App() {
         </>
       )}
 
+      <AnimatePresence>
+        {openDrawer === 'memory' && (
       <MemoryDrawer
+        key="memory"
         open={openDrawer === 'memory'}
         onClose={() => setOpenDrawer('none')}
         activeMember={activeMember}
@@ -1447,8 +1458,13 @@ export default function App() {
         pendingMemories={pendingMemories}
         onRefresh={refreshState}
       />
+        )}
+      </AnimatePresence>
 
+      <AnimatePresence>
+        {openDrawer === 'settings' && (
       <VoiceLabAndSettingsDrawer
+        key="settings"
         open={openDrawer === 'settings'}
         onClose={() => setOpenDrawer('none')}
         members={members}
@@ -1488,6 +1504,8 @@ export default function App() {
         onRetrySync={handleRetrySync}
         syncingRetry={syncingRetry}
       />
+        )}
+      </AnimatePresence>
 
       {/* Modal de clave de acceso en memoria (solo aparece si SOCIO_ACCESS_KEY está activa en el servidor) */}
       {accessKeyModalOpen && (
