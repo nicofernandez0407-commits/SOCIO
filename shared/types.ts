@@ -19,7 +19,14 @@ export type SocioExpression =
   | 'desconectado'
   | 'bostezando'
   | 'apretado'
-  | 'chulo';
+  | 'chulo'
+  // Estados nuevos (borracho, pota, KO, miedo, amor, fiesta)
+  | 'borracho'
+  | 'mareado'
+  | 'ko'
+  | 'asustado'
+  | 'enamorado'
+  | 'fiesta';
 
 export type SocioBehaviorState =
   | 'IDLE'
@@ -39,7 +46,13 @@ export type SocioBehaviorState =
   | 'RECONNECTING'
   | 'REST_MODE'
   | 'EVENT_INTERRUPT'
-  | 'ERROR';
+  | 'ERROR'
+  | 'DRUNK'
+  | 'SICK'
+  | 'KO'
+  | 'SCARED'
+  | 'IN_LOVE'
+  | 'PARTY';
 
 export type DigitalProp = 'none' | 'cigar' | 'sunglasses' | 'beer_bottle' | 'coffee_cup' | 'confetti' | 'crown';
 
@@ -269,7 +282,12 @@ export type SoundEffectId =
   | 'clap'
   | 'chime_celebrate'
   | 'glasses_snap'
-  | 'yawn_sigh';
+  | 'yawn_sigh'
+  | 'retch'
+  | 'thud'
+  | 'heartbeat'
+  | 'shiver'
+  | 'party_beat';
 
 export type CoreCharacterEventId =
   | 'smoke_cigar'
@@ -291,7 +309,13 @@ export type CoreCharacterEventId =
   | 'slow_clap'
   | 'wink'
   | 'hangover'
-  | 'indignant';
+  | 'indignant'
+  | 'get_drunk'
+  | 'vomit'
+  | 'faint'
+  | 'scared'
+  | 'in_love'
+  | 'party';
 
 export type CharacterEventId = CoreCharacterEventId | (string & {});
 

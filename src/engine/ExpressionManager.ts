@@ -91,6 +91,12 @@ export const INTERNAL_ACTION_EXPRESSIONS: SocioExpression[] = [
   'bostezando',
   'apretado',
   'chulo',
+  'borracho',
+  'mareado',
+  'ko',
+  'asustado',
+  'enamorado',
+  'fiesta',
 ];
 
 export const USER_FACING_EXPRESSIONS: SocioExpression[] = [
@@ -346,6 +352,68 @@ export const EXPRESSION_PRESETS: Record<SocioExpression, ExpressionMeta> = {
       leftEye: eye({ squishY: 0.68, lidClose: 0.36, offsetY: 2 }),
       rightEye: eye({ squishY: 0.68, lidClose: 0.36, offsetY: 2 }),
       mouth: mouth({ width: 98, curve: 18, asymmetry: 12, tiltDeg: -4 }),
+    },
+  },
+
+  // --- Estados nuevos ---
+  // Borracho: párpados a media asta y desacompasados, sonrisa torcida
+  borracho: {
+    id: 'borracho',
+    label: 'Borracho',
+    pose: {
+      leftEye: eye({ squishY: 0.62, lidClose: 0.55, lidSlant: -0.45, tiltDeg: -8, offsetY: 6, offsetX: -3 }),
+      rightEye: eye({ squishY: 0.5, lidClose: 0.72, lidSlant: -0.6, tiltDeg: 10, offsetY: 10, offsetX: 4 }),
+      mouth: mouth({ width: 92, curve: 14, asymmetry: 16, tiltDeg: 7, offsetX: 6, offsetY: 4 }),
+    },
+  },
+  // Mareado (antes de echar la pota): ojos apretados, mofletes inflados
+  mareado: {
+    id: 'mareado',
+    label: 'Mareado',
+    pose: {
+      leftEye: eye({ squishY: 0.22, scaleX: 1.05, topPinch: 0.35, lidSlant: -0.5, offsetY: 6 }),
+      rightEye: eye({ squishY: 0.22, scaleX: 1.05, topPinch: 0.35, lidSlant: -0.5, offsetY: 6 }),
+      mouth: mouth({ width: 50, curve: -4, openness: 0.55, roundness: 1, offsetY: 8 }),
+    },
+  },
+  // KO: ojos en blanco (rayitas arriba), boca floja
+  ko: {
+    id: 'ko',
+    label: 'KO',
+    pose: {
+      leftEye: eye({ squishY: 0.14, scaleX: 0.9, offsetY: -14, tiltDeg: -12 }),
+      rightEye: eye({ squishY: 0.14, scaleX: 0.9, offsetY: -14, tiltDeg: 12 }),
+      mouth: mouth({ width: 56, curve: -8, openness: 0.3, roundness: 0.6, offsetY: 8, asymmetry: -8 }),
+    },
+  },
+  // Cagado de miedo: ojos pequeños y redondos, boquita temblando
+  asustado: {
+    id: 'asustado',
+    label: 'Asustado',
+    pose: {
+      leftEye: eye({ squishY: 0.62, scaleX: 0.55, offsetY: -4, offsetX: 4 }),
+      rightEye: eye({ squishY: 0.62, scaleX: 0.55, offsetY: -4, offsetX: -4 }),
+      mouth: mouth({ width: 44, curve: -10, openness: 0.25, roundness: 0.7, offsetY: 6 }),
+    },
+  },
+  // Enamorado: ojos casi cerrados (encima se pintan corazones), sonrisa boba
+  enamorado: {
+    id: 'enamorado',
+    label: 'Enamorado',
+    pose: {
+      leftEye: eye({ squishY: 0.2, scaleX: 0.4, offsetY: 4 }),
+      rightEye: eye({ squishY: 0.2, scaleX: 0.4, offsetY: 4 }),
+      mouth: mouth({ width: 104, curve: 30, asymmetry: 4, offsetY: 4 }),
+    },
+  },
+  // De fiesta: ojos ^ ^ y boca abierta de cantar
+  fiesta: {
+    id: 'fiesta',
+    label: 'De fiesta',
+    pose: {
+      leftEye: eye({ arcBlend: 1, bottomLift: 0.3, offsetY: -2 }),
+      rightEye: eye({ arcBlend: 1, bottomLift: 0.3, offsetY: -2 }),
+      mouth: mouth({ width: 96, curve: 26, openness: 0.55, roundness: 0.2 }),
     },
   },
 };

@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types.ts';
 import type { HandEngine, HandPoseState } from './HandEngine.ts';
 import type { CharacterSoundEngine } from './CharacterSoundEngine.ts';
+import { computeStateFx, EMPTY_STATE_FX, STATE_FX_DURATIONS_MS, type StateFxFrame } from './stateFx.ts';
 
 export interface ActiveObjectRenderState {
   visible: boolean;
@@ -40,6 +41,8 @@ export interface CharacterEventFrameOutput {
   handPose: HandPoseState;
   objectState: ActiveObjectRenderState;
   triggeredSounds: SoundEffectId[];
+  /** Body/screen effects of the 6 state animations (borracho, pota, KO...) */
+  stateFx: StateFxFrame;
 }
 
 export interface EventExecutionGuards {
@@ -271,7 +274,13 @@ const EVENT_DURATIONS_MS: Record<string, number> = {
   wink: 1600,
   hangover: 3600,
   indignant: 3000,
+  ...STATE_FX_DURATIONS_MS,
 };
+
+/** Birras seguidas que hacen falta para que SOCIO se ponga pedo. */
+const BEERS_TO_GET_DRUNK = 3;
+const BEER_WINDOW_MS = 10 * 60_000;
+const TIPSY_MS = 3 * 60_000;
 
 export class CharacterEventsEngine {
   public readonly priorityManager = new EventPriorityManager();
@@ -280,6 +289,12 @@ export class CharacterEventsEngine {
 
   private activeRun: ActiveRun | null = null;
   private executedIds = new Map<string, number>();
+  // Encadenados: 3 birras → borracho → otra → pota → otra → KO
+  private beerTimesMs: number[] = [];
+  private tipsyUntilMs = 0;
+  private lastVomitAtMs = 0;
+  private pendingFollowUp: CharacterEventId | null = null;
+  private fxClockSec = 0;
   private customSpecs = new Map<string, DeclarativeAnimationSpec>();
   private handEngine: HandEngine;
   private soundEngine: CharacterSoundEngine | null;
@@ -341,6 +356,13 @@ export class CharacterEventsEngine {
       this.activeRun = null;
     }
 
+    if (params.category === 'commanded') {
+      this.pendingFollowUp = this.planEscalation(params.eventId, nowMs);
+    }
+    if (params.eventId === 'get_drunk') this.tipsyUntilMs = nowMs + TIPSY_MS;
+    if (params.eventId === 'vomit') this.lastVomitAtMs = nowMs;
+    if (params.eventId === 'faint') this.tipsyUntilMs = 0;
+
     const customSpec = this.customSpecs.get(params.eventId);
     const durationMs = customSpec?.durationMs ?? EVENT_DURATIONS_MS[params.eventId] ?? 3200;
 
@@ -363,6 +385,27 @@ export class CharacterEventsEngine {
     return true;
   }
 
+  /** Is SOCIO still a bit drunk (after «get_drunk»)? 0..1 */
+  public getTipsyLevel(nowMs = Date.now()): number {
+    const left = this.tipsyUntilMs - nowMs;
+    return left > 0 ? Math.min(1, left / 30_000) : 0;
+  }
+
+  private planEscalation(eventId: CharacterEventId, nowMs: number): CharacterEventId | null {
+    const drinking = eventId === 'drink_beer' || eventId === 'toast';
+    if (!drinking) return null;
+    if (nowMs - this.lastVomitAtMs < 90_000 && this.lastVomitAtMs > 0) return 'faint';
+    if (this.tipsyUntilMs > nowMs) return 'vomit';
+    if (eventId !== 'drink_beer') return null;
+    this.beerTimesMs = this.beerTimesMs.filter((ts) => nowMs - ts < BEER_WINDOW_MS);
+    this.beerTimesMs.push(nowMs);
+    if (this.beerTimesMs.length >= BEERS_TO_GET_DRUNK) {
+      this.beerTimesMs = [];
+      return 'get_drunk';
+    }
+    return null;
+  }
+
   /**
    * Immediate user touch / voice interruption:
    * - Stops SFX instantly
@@ -377,6 +420,7 @@ export class CharacterEventsEngine {
       this.handEngine.withdrawImmediately();
     }
     this.activeRun = null;
+    this.pendingFollowUp = null;
   }
 
   private playCueOnce(
@@ -519,12 +563,25 @@ export class CharacterEventsEngine {
         this.cooldowns.recordCompletion(run.eventId, run.cooldownMs, nowMs);
         this.handEngine.withdrawImmediately();
         this.activeRun = null;
+        const followUp = this.pendingFollowUp;
+        this.pendingFollowUp = null;
+        if (followUp) {
+          this.startEvent({ eventId: followUp, category: 'contextual', priority: 80, nowMs });
+        }
       }
     } else if (!smokingHandSync?.active) {
       this.handEngine.withdrawImmediately();
     }
 
     const handPose = this.handEngine.step(dt);
+
+    this.fxClockSec += dt;
+    const runForFx = this.activeRun;
+    const stateFx = runForFx
+      ? computeStateFx(runForFx.eventId, clamp(runForFx.elapsedMs / runForFx.durationMs, 0, 1), runForFx.elapsedMs / 1000, this.getTipsyLevel(nowMs))
+      : this.tipsyUntilMs > nowMs
+        ? computeStateFx(null, 0, this.fxClockSec, this.getTipsyLevel(nowMs))
+        : EMPTY_STATE_FX;
 
     return {
       active: Boolean(this.activeRun),
@@ -539,6 +596,7 @@ export class CharacterEventsEngine {
       handPose,
       objectState,
       triggeredSounds: outSounds,
+      stateFx,
     };
   }
 
@@ -1116,6 +1174,133 @@ export class CharacterEventsEngine {
         gazeOverride = 'right';
         if (t >= 0.12) this.playCueOnce(run, 0, 'boing', soundOpts, outSounds);
         break;
+
+      case 'get_drunk': {
+        behaviorState = 'DRUNK';
+        expressionOverride = t > 0.9 ? 'cansado' : 'borracho';
+        mouthSquishOverride = 0.05 + Math.max(0, Math.sin(run.elapsedMs / 380)) * 0.08;
+        const hicIdx = Math.floor(run.elapsedMs / 2300);
+        if ((run.elapsedMs % 2300) < 120 && t < 0.9) this.playCueOnce(run, hicIdx, 'hiccup', soundOpts, outSounds);
+        // the bottle stays in the hand, swinging
+        if (t < 0.86) {
+          const swing = Math.sin(run.elapsedMs / 290) * 10;
+          this.handEngine.setTargetPose({
+            visible: true,
+            x: 372 + swing,
+            y: 330 + Math.abs(swing) * 0.6,
+            rotationDeg: -18 + swing * 1.6,
+            scale: 0.92,
+            opacity: 1,
+            entryEdge: 'right',
+            grip: 'bottle',
+          });
+          obj.visible = true;
+          obj.slug = 'beer_bottle';
+          obj.x = 372 + swing;
+          obj.y = 300 + Math.abs(swing) * 0.6;
+          obj.rotationDeg = -18 + swing * 1.6;
+          obj.scale = 0.9;
+          obj.opacity = 1;
+          obj.effectKind = 'none';
+        } else {
+          this.handEngine.withdrawImmediately();
+        }
+        break;
+      }
+
+      case 'vomit': {
+        behaviorState = 'SICK';
+        if (t < 0.28) {
+          expressionOverride = 'mareado';
+          mouthSquishOverride = 0.2 + (t / 0.28) * 0.5;
+          if (t > 0.12) this.playCueOnce(run, 0, 'retch', soundOpts, outSounds);
+        } else if (t < 0.64) {
+          expressionOverride = 'apretado';
+          mouthSquishOverride = 0.95;
+          this.playCueOnce(run, 1, 'retch', soundOpts, outSounds);
+        } else {
+          expressionOverride = t < 0.85 ? 'cansado' : 'desconfiado';
+          mouthSquishOverride = 0;
+          if (t > 0.7) this.playCueOnce(run, 2, 'yawn_sigh', soundOpts, outSounds);
+        }
+        // se limpia la boca con la mano al final
+        if (t > 0.66 && t < 0.9) {
+          const wipe = Math.sin(((t - 0.66) / 0.24) * Math.PI * 3) * 22;
+          this.handEngine.setTargetPose({
+            visible: true,
+            x: 233 + wipe,
+            y: 318,
+            rotationDeg: -70,
+            scale: 0.86,
+            opacity: 1,
+            entryEdge: 'right',
+            grip: 'scratch',
+          });
+        } else {
+          this.handEngine.withdrawImmediately();
+        }
+        break;
+      }
+
+      case 'faint': {
+        behaviorState = 'KO';
+        if (t < 0.2) {
+          expressionOverride = 'ko';
+          gazeOverride = 'up';
+        } else if (t < 0.84) {
+          expressionOverride = 'ko';
+          if (t > 0.3) this.playCueOnce(run, 0, 'thud', soundOpts, outSounds);
+          if (t > 0.42) this.playCueOnce(run, 1, 'chime_celebrate', soundOpts, outSounds);
+        } else {
+          expressionOverride = t < 0.93 ? 'durmiendo' : 'sorprendido';
+        }
+        break;
+      }
+
+      case 'scared': {
+        behaviorState = 'SCARED';
+        expressionOverride = t < 0.1 ? 'sorprendido' : 'asustado';
+        gazeOverride = Math.sin(run.elapsedMs / 520) > 0 ? 'left' : 'right';
+        mouthSquishOverride = 0.15 + Math.abs(Math.sin(run.elapsedMs / 45)) * 0.12;
+        this.playCueOnce(run, 0, 'shiver', soundOpts, outSounds);
+        if (t > 0.5) this.playCueOnce(run, 1, 'shiver', soundOpts, outSounds);
+        break;
+      }
+
+      case 'in_love': {
+        behaviorState = 'IN_LOVE';
+        expressionOverride = t < 0.92 ? 'enamorado' : 'empatico';
+        const beatIdx = Math.floor(run.elapsedMs / 900);
+        if (t < 0.9) this.playCueOnce(run, beatIdx, 'heartbeat', soundOpts, outSounds);
+        break;
+      }
+
+      case 'party': {
+        behaviorState = 'PARTY';
+        expressionOverride = 'fiesta';
+        const beatMs = 60_000 / 124;
+        const beatIdx = Math.floor(run.elapsedMs / beatMs);
+        mouthSquishOverride = Math.abs(Math.sin((run.elapsedMs / beatMs) * Math.PI)) * 0.25;
+        if (t < 0.95) this.playCueOnce(run, beatIdx, 'party_beat', soundOpts, outSounds);
+        // manos arriba, alternando
+        if (t < 0.9) {
+          const up = Math.sin((run.elapsedMs / beatMs) * Math.PI);
+          this.handEngine.setTargetPose({
+            visible: true,
+            x: up > 0 ? 392 : 74,
+            y: 250 - Math.abs(up) * 40,
+            rotationDeg: up > 0 ? -20 : 20,
+            scale: 0.9,
+            opacity: 1,
+            mirror: up <= 0,
+            entryEdge: up > 0 ? 'right' : 'left',
+            grip: 'wave',
+          });
+        } else {
+          this.handEngine.withdrawImmediately();
+        }
+        break;
+      }
 
       case 'smoke_cigar':
       default:
