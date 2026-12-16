@@ -391,3 +391,25 @@ export interface ParticipantEstimate {
   conversationActivity: 'quiet' | 'normal' | 'lively';
   lastSpeakerSwitchMs: number;
 }
+
+// ---------------------------------------------------------------------------
+// Chat entre colegas (sala global + chats privados 1 a 1)
+// ---------------------------------------------------------------------------
+export type ColleagueChatSenderKind = 'member' | 'group' | 'socio';
+
+export interface ColleagueChatMessage {
+  id: string;
+  /** 'global' o 'dm:<idA>:<idB>' (ids ordenados) */
+  channel: string;
+  senderMemberId: string | null;
+  senderKind: ColleagueChatSenderKind;
+  text: string;
+  createdAt: string;
+}
+
+/** Datos visuales editables del perfil (se guardan en user_profiles.preferences_json). */
+export interface MemberProfileLook {
+  emoji?: string;
+  color?: string;
+  statusText?: string;
+}
