@@ -305,6 +305,9 @@ export class SocioDatabase {
     try {
       // 1. Reconcile any locally queued mutations BEFORE pulling remote state
       await this.processSyncQueue({ forceDue: true });
+      if (!this.supabase) {
+        return { mode: 'sqlite_local', warning: 'la clave no tiene permisos de escritura' };
+      }
 
       const groupRow = this.db
         .prepare(`SELECT * FROM groups WHERE id = ?`)
