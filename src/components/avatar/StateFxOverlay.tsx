@@ -26,6 +26,19 @@ function starPath(cx: number, cy: number, r: number): string {
   return `M ${pts.join(' L ')} Z`;
 }
 
+/** Espiral de Arquímedes centrada en (cx, cy), girada `rot` radianes (ojos de mareado). */
+export function spiralPath(cx: number, cy: number, radius: number, rot: number, turns = 3): string {
+  const steps = 64;
+  const pts: string[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const k = i / steps;
+    const a = rot + k * turns * Math.PI * 2;
+    const r = k * radius;
+    pts.push(`${(cx + Math.cos(a) * r).toFixed(1)},${(cy + Math.sin(a) * r).toFixed(1)}`);
+  }
+  return `M ${pts.join(' L ')}`;
+}
+
 /** Background layer (behind the face): disco beams. */
 export const StateFxBackdrop: React.FC<{ fx: StateFxFrame | null }> = ({ fx }) => {
   if (!fx || fx.disco <= 0.01) return null;
@@ -55,6 +68,21 @@ export const StateFxOverlay: React.FC<{ fx: StateFxFrame | null }> = ({ fx }) =>
   const { time } = fx;
   return (
     <g pointerEvents="none">
+      {/* Ojos en espiral (mareado): tapa el ojo y dibuja una espiral girando */}
+      {fx.spiralEyes > 0.01 &&
+        [LEFT_EYE, RIGHT_EYE].map((e, i) => (
+          <g key={`sp${i}`} opacity={fx.spiralEyes.toFixed(2)}>
+            <circle cx={e.x} cy={e.y} r={50} fill="#000000" />
+            <path
+              d={spiralPath(e.x, e.y, 42, (i === 0 ? 1 : -1) * time * 7)}
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth={9}
+              strokeLinecap="round"
+            />
+          </g>
+        ))}
+
       {/* Corazones en los ojos */}
       {fx.heartEyes > 0.01 &&
         [LEFT_EYE, RIGHT_EYE].map((e, i) => {

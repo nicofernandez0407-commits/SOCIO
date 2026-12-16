@@ -6,7 +6,7 @@ import type { CharacterEventId } from '../../shared/types.ts';
  * usan tanto la cara 2D (SVG) como el robot 3D, para que hagan exactamente lo mismo.
  */
 
-export type StateFxId = 'get_drunk' | 'vomit' | 'faint' | 'scared' | 'in_love' | 'party';
+export type StateFxId = 'get_drunk' | 'vomit' | 'faint' | 'scared' | 'in_love' | 'party' | 'dizzy';
 
 export const STATE_FX_IDS: ReadonlySet<string> = new Set<StateFxId>([
   'get_drunk',
@@ -15,6 +15,7 @@ export const STATE_FX_IDS: ReadonlySet<string> = new Set<StateFxId>([
   'scared',
   'in_love',
   'party',
+  'dizzy',
 ]);
 
 export interface StateFxFrame {
@@ -48,6 +49,8 @@ export interface StateFxFrame {
   blush: number;
   /** body bounce (party) in 466px units, + = up */
   bounce: number;
+  /** 0..1 spiral eyes (dizzy) */
+  spiralEyes: number;
 }
 
 export const EMPTY_STATE_FX: StateFxFrame = {
@@ -69,6 +72,7 @@ export const EMPTY_STATE_FX: StateFxFrame = {
   disco: 0,
   blush: 0,
   bounce: 0,
+  spiralEyes: 0,
 };
 
 export const STATE_FX_DURATIONS_MS: Record<StateFxId, number> = {
@@ -78,6 +82,7 @@ export const STATE_FX_DURATIONS_MS: Record<StateFxId, number> = {
   scared: 4600,
   in_love: 5600,
   party: 10000,
+  dizzy: 4200,
 };
 
 function clamp01(v: number): number {
@@ -160,6 +165,17 @@ export function computeStateFx(eventId: CharacterEventId | null, t: number, time
       fx.floatHearts = env;
       fx.blush = env;
       fx.tiltDeg = Math.sin(time * 1.2) * 6 * env;
+      break;
+    }
+    case 'dizzy': {
+      // Ojos en espiral y la cabeza dando vueltas en círculo, cada vez más despacio
+      const e = envelope(t, 0.06, 0.25);
+      const speed = 5.5 - t * 3;
+      fx.spiralEyes = e;
+      fx.swayX = Math.cos(time * speed) * 12 * e;
+      fx.dropY = (Math.sin(time * speed) * 7 + 3) * e;
+      fx.tiltDeg = Math.sin(time * speed) * 9 * e;
+      fx.stars = t > 0.15 && t < 0.85 ? 0.6 * e : 0;
       break;
     }
     case 'party': {

@@ -19,3 +19,11 @@ CONFIG_LV_MEM_CUSTOM=y
 # WebSocket & TLS
 CONFIG_ESP_TLS_USING_MBEDTLS=y
 CONFIG_WS_TRANSPORT=y
+
+# Tabla de particiones con hueco para los modelos de voz (ESP-SR)
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Palabra de activación (ESP-SR WakeNet). No existe «Oye Socio» de serie:
+# se usa «Hi ESP» hasta tener un modelo entrenado a medida por Espressif.
+CONFIG_SR_WN_WN9_HIESP=y

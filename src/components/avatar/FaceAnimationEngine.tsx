@@ -359,6 +359,27 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
     }
   }, [inputLevel]);
 
+  // Los ojos siguen el dedo o el ratón un par de segundos tras moverlo (idea de AIRI)
+  const pointerGazeRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const view = (e.target as Node | null)?.ownerDocument?.defaultView ?? window;
+      const w = view.innerWidth || 1;
+      const h = view.innerHeight || 1;
+      pointerGazeRef.current = {
+        x: (e.clientX - w / 2) / (w / 2),
+        y: (e.clientY - h * 0.45) / (h / 2),
+        at: Date.now(),
+      };
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerdown', onMove, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onMove);
+    };
+  }, []);
+
   const propsRef = useRef({
     expression,
     behaviorState,
@@ -581,6 +602,10 @@ export const FaceAnimationEngine: React.FC<FaceAnimationEngineProps> = ({
         mouthSquishOverride: eventOut.mouthSquishOverride,
         faceShakeX: eventOut.faceShakeX,
         faceShakeY: eventOut.faceShakeY,
+        pointerGaze:
+          pointerGazeRef.current && now - pointerGazeRef.current.at < 2600 && !eventOut.gazeOverride
+            ? pointerGazeRef.current
+            : null,
       });
 
       stepFaceSpringsInPlace(

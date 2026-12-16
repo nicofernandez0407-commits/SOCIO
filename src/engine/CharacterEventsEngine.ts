@@ -1275,6 +1275,15 @@ export class CharacterEventsEngine {
         break;
       }
 
+      case 'dizzy': {
+        behaviorState = 'DRUNK';
+        expressionOverride = t < 0.88 ? 'mareado' : 'cansado';
+        mouthSquishOverride = 0.1 + Math.abs(Math.sin(run.elapsedMs / 260)) * 0.1;
+        this.playCueOnce(run, 0, 'boing', soundOpts, outSounds);
+        if (t > 0.35) this.playCueOnce(run, 1, 'boing', soundOpts, outSounds);
+        break;
+      }
+
       case 'party': {
         behaviorState = 'PARTY';
         expressionOverride = 'fiesta';

@@ -36,6 +36,11 @@ import {
   parsePrivateChannel,
   privateChannelId,
 } from '../chat/colleagueChat.ts';
+import { addFriendshipXp, xpForTurn } from '../features/friendship.ts';
+import { buildGroupChatContext, decideInterjection, groupTranscript, isPass } from '../features/groupBanter.ts';
+import { deliverDueReminders } from '../features/reminders.ts';
+import { runNightlyMaintenance } from '../features/nightly.ts';
+import { FALLBACK_CHAT_MODEL, getGeminiClient, PRIMARY_CHAT_MODEL } from '../gemini/client.ts';
 
 export const VERCEL_REQUEST_BUDGET_MS = 27_000;
 export const MIN_TTS_REMAINING_MS = 3_500;
@@ -58,6 +63,20 @@ export interface ApiRouterDeps {
   generateVoiceTurn?: typeof generateSocioVoiceTurn;
   synthesizeSpeech?: typeof synthesizeSocioSpeech;
   requestBudgetMs?: number;
+  /** Aleatoriedad de «¿se mete SOCIO en el chat?» (tests). */
+  randomFn?: () => number;
+}
+
+const MAX_IMAGE_BASE64 = 6 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+/** Huella de voz: vector corto de números finitos (ver src/features/voiceprint.ts). */
+function cleanVoiceprint(raw: unknown): number[] | null | undefined {
+  if (raw === null) return null;
+  if (!Array.isArray(raw) || raw.length < 8 || raw.length > 128) return undefined;
+  const nums = raw.map(Number);
+  if (nums.some((n) => !Number.isFinite(n))) return undefined;
+  return nums.map((n) => Math.round(n * 10000) / 10000);
 }
 
 interface AuthedRequest extends Request {
@@ -314,10 +333,21 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
   // Editar el perfil de un colega. Es una app de colegas sin contraseñas: cualquiera
   // del grupo puede retocar un perfil (nombre, mote, bio, emoji, color, estado).
   router.patch('/members/:id', async (req: AuthedRequest, res) => {
-    const { displayName, nickname, bio, look } = req.body || {};
+    const { displayName, nickname, bio, look, voiceprint } = req.body || {};
     if (displayName !== undefined && (typeof displayName !== 'string' || !displayName.trim())) {
       res.status(400).json({ error: 'El nombre no puede quedar vacío.' });
       return;
+    }
+    if (voiceprint !== undefined) {
+      const vp = cleanVoiceprint(voiceprint);
+      if (vp === undefined) {
+        res.status(400).json({ error: 'Huella de voz no válida.' });
+        return;
+      }
+      if (!db.patchMemberPreferences(req.params.id, { voiceprint: vp, voiceprintAt: vp ? new Date().toISOString() : null })) {
+        res.status(404).json({ error: 'Colega no encontrado.' });
+        return;
+      }
     }
     const updated = db.updateMember(req.params.id, {
       displayName: typeof displayName === 'string' ? displayName : undefined,
@@ -354,7 +384,16 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
     return { channel: raw };
   };
 
+  const deliverRemindersQuietly = async () => {
+    try {
+      await deliverDueReminders(db);
+    } catch (err) {
+      console.warn('[reminders] no se pudieron entregar:', (err as Error)?.message || err);
+    }
+  };
+
   router.get('/colleague-chat/summary', async (req: AuthedRequest, res) => {
+    await deliverRemindersQuietly();
     try {
       const items = await db.colleagueChat.summary(req.socioSession?.memberId ?? null);
       res.json({ items, members: db.listMembers() });
@@ -369,6 +408,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
       res.status(resolved.status).json({ error: resolved.error });
       return;
     }
+    if (resolved.channel === GLOBAL_CHANNEL) await deliverRemindersQuietly();
     try {
       const since = typeof req.query.since === 'string' && req.query.since ? req.query.since : null;
       const messages = await db.colleagueChat.listMessages(resolved.channel, { since, limit: 80 });
@@ -402,34 +442,82 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         text,
       });
 
-      // En la sala global SOCIO contesta cuando le nombran («socio, fúmate uno»)
+      // Sala global: SOCIO contesta si le nombran y, si no, se mete cuando le da la gana.
       let socioMessage = null;
+      let socioThought = null;
       let characterAction = null;
-      if (resolved.channel === GLOBAL_CHANNEL && /\bsocio\b/i.test(text) && process.env.GEMINI_API_KEY) {
+      if (resolved.channel === GLOBAL_CHANNEL && process.env.GEMINI_API_KEY) {
         try {
-          const turn = await runTextTurn({
-            db,
-            memberId: me,
-            deviceId: req.socioSession?.deviceId ?? null,
-            scope: 'collective',
-            userText: text,
-            deadlineMs: Date.now() + requestBudgetMs,
-          });
-          socioMessage = await db.colleagueChat.addMessage({
-            channel: GLOBAL_CHANNEL,
-            senderMemberId: null,
-            senderKind: 'socio',
-            text: turn.message.text,
-          });
-          characterAction = turn.characterAction ?? null;
-          await db.flush();
+          const recent = await db.colleagueChat.listMessages(GLOBAL_CHANNEL, { limit: 24 });
+          const { decision } = decideInterjection({ text, recent, rand: deps?.randomFn });
+          if (decision !== 'no') {
+            const members = db.listMembers();
+            const turn = await runTextTurn({
+              db,
+              memberId: me,
+              deviceId: req.socioSession?.deviceId ?? null,
+              scope: 'collective',
+              userText: text,
+              persist: false,
+              extraContext: buildGroupChatContext({
+                transcript: groupTranscript(recent, members),
+                mustReply: decision === 'must',
+                speakerName: members.find((m) => m.id === me)?.displayName ?? null,
+              }),
+              deadlineMs: Date.now() + requestBudgetMs,
+            });
+            if (!isPass(turn.message.text)) {
+              socioMessage = await db.colleagueChat.addMessage({
+                channel: GLOBAL_CHANNEL,
+                senderMemberId: null,
+                senderKind: 'socio',
+                text: turn.message.text,
+              });
+              if (turn.thought) {
+                socioThought = await db.colleagueChat.addMessage({
+                  channel: GLOBAL_CHANNEL,
+                  senderMemberId: null,
+                  senderKind: 'socio',
+                  text: `💭 ${turn.thought}`,
+                });
+              }
+              characterAction = turn.characterAction ?? null;
+              if (decision === 'must') addFriendshipXp(db, me, 1);
+            }
+            await db.flush();
+          }
         } catch (err) {
           console.warn('[colleague-chat] SOCIO no pudo contestar:', (err as Error)?.message || err);
         }
       }
-      res.status(201).json({ channel: resolved.channel, message, socioMessage, characterAction });
+      res.status(201).json({ channel: resolved.channel, message, socioMessage, socioThought, characterAction });
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  // «La noche de SOCIO»: cron diario de Vercel (ver vercel.json). Vercel manda
+  // «Authorization: Bearer $CRON_SECRET» si esa variable existe; sin ella se acepta
+  // solo la llamada del propio cron de Vercel (user-agent vercel-cron).
+  router.get('/cron/nightly', async (req, res) => {
+    const secret = process.env.CRON_SECRET;
+    const auth = String(req.headers.authorization || '');
+    const ua = String(req.headers['user-agent'] || '');
+    const allowed = secret ? auth === `Bearer ${secret}` : /vercel-cron/i.test(ua) || !process.env.VERCEL;
+    if (!allowed) {
+      res.status(401).json({ error: 'Solo el cron puede lanzar esto.' });
+      return;
+    }
+    try {
+      const report = await runNightlyMaintenance({
+        db,
+        ai: process.env.GEMINI_API_KEY ? getGeminiClient() : null,
+        models: [PRIMARY_CHAT_MODEL, FALLBACK_CHAT_MODEL],
+        deadlineMs: Date.now() + requestBudgetMs - 1_500,
+      });
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
     }
   });
 
@@ -571,7 +659,22 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
   // Text Chat with Gemini + Optional TTS Audio
   router.post('/chat', async (req, res) => {
     try {
-      const { memberId, deviceId, scope, text, register, withAudio } = req.body || {};
+      const { memberId, deviceId, scope, text: rawText, register, withAudio, imageBase64, imageMimeType } = req.body || {};
+      let image: { base64: string; mimeType: string } | null = null;
+      if (typeof imageBase64 === 'string' && imageBase64) {
+        const mime = String(imageMimeType || 'image/jpeg').split(';')[0].trim().toLowerCase();
+        const data = imageBase64.replace(/^data:[^,]+,/, '');
+        if (!ALLOWED_IMAGE_MIME.has(mime)) {
+          res.status(400).json({ error: 'Solo fotos JPG, PNG o WebP.' });
+          return;
+        }
+        if (data.length > MAX_IMAGE_BASE64) {
+          res.status(413).json({ error: 'La foto pesa demasiado.' });
+          return;
+        }
+        image = { base64: data, mimeType: mime };
+      }
+      const text = typeof rawText === 'string' && rawText.trim() ? rawText : image ? '¿Qué te parece esto?' : rawText;
       if (!text || typeof text !== 'string' || !text.trim()) {
         res.status(400).json({ error: 'El mensaje no puede estar vacío.' });
         return;
@@ -591,7 +694,13 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         userText: text.trim(),
         register: register as VoiceRegister | undefined,
         deadlineMs: requestDeadlineMs,
+        image,
       });
+      const friendship = addFriendshipXp(
+        db,
+        typeof memberId === 'string' && memberId ? memberId : null,
+        xpForTurn({ text, origin: 'text', hasImage: Boolean(image) })
+      );
 
       let audio: { wavBase64: string; mimeType: string; latencyMs: number } | null = null;
       let ttsWarning: string | null = null;
@@ -635,6 +744,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         audioDegraded,
         degradedReason,
         ttsWarning,
+        friendship,
         pendingMemories: db.listPendingMemories(memberId || null),
       });
     } catch (err) {
@@ -704,6 +814,8 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         return;
       }
 
+      const friendship = addFriendshipXp(db, resolvedMemberId, xpForTurn({ text: result.transcript || '', origin: 'voice' }));
+
       let audio: { wavBase64: string; mimeType: string; latencyMs: number } | null = null;
       let ttsWarning: string | null = null;
       let audioDegraded = false;
@@ -746,6 +858,7 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         audioDegraded,
         degradedReason,
         ttsWarning,
+        friendship,
         pendingMemories: db.listPendingMemories(resolvedMemberId),
       });
     } catch (err) {

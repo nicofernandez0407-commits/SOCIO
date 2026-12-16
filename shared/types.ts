@@ -315,7 +315,8 @@ export type CoreCharacterEventId =
   | 'faint'
   | 'scared'
   | 'in_love'
-  | 'party';
+  | 'party'
+  | 'dizzy';
 
 export type CharacterEventId = CoreCharacterEventId | (string & {});
 
