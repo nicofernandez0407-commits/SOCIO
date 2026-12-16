@@ -1,0 +1,5 @@
+## Dependencias gestionadas por el IDF Component Manager
+dependencies:
+  idf: ">=5.1"
+  # Palabra de activación sin internet (WakeNet). Ver components/wakeword.
+  espressif/esp-sr: "^2.1.0"

@@ -2,6 +2,7 @@ import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from '@google/g
 import { sharedCommandEngine } from '../../../shared/commandToAction.ts';
 import type {
   CharacterEventId,
+  ChatMessageItem,
   DeclarativeAnimationSpec,
   DigitalProp,
   GeminiVoiceName,
@@ -21,10 +22,15 @@ import { detectIntent, type SocioIntent } from '../../../shared/intentRouter.ts'
 import { computeMood, describeMoodForPrompt, type SocioMoodLabel } from '../personality/moodEngine.ts';
 import {
   buildSocioSystemInstruction,
+  sanitizeMemoryForPrompt,
   MASTER_VOCAL_INSTRUCTION,
   REGISTER_STYLE_HINTS,
 } from '../personality/masterPrompt.ts';
 import { executeWithModelFallback } from './resilience.ts';
+import { extractInnerThought } from '../features/innerThoughts.ts';
+import { createReminder, remindersForPrompt, resolveDueAt, resolveMemberByName } from '../features/reminders.ts';
+import { describeFriendshipForPrompt } from '../features/friendship.ts';
+import { describeOpinionForPrompt } from '../features/opinion.ts';
 
 export const PRIMARY_CHAT_MODEL = 'gemini-4-hydrogen';
 export const FALLBACK_CHAT_MODEL = 'gemini-3.1-flash-lite';
@@ -206,6 +212,39 @@ export const SOCIO_TOOLS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'create_reminder',
+    description:
+      'Crea un recordatorio para un colega o para todo el grupo cuando te lo piden ("Socio, acuérdale a Pablo el sábado de la cena", "recuérdame mañana a las 9 lo del médico"). Cuando llega la hora lo sueltas en el chat global.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        text: { type: Type.STRING, description: 'Qué hay que recordar, corto y claro, en segunda persona ("que hay cena el sábado a las 21:30").' },
+        forMember: {
+          type: Type.STRING,
+          description: 'Nombre del colega al que se lo recuerdas. Vacío = a quien te habla. "grupo" = a todos.',
+        },
+        dueAt: {
+          type: Type.STRING,
+          description: 'Fecha y hora ISO 8601 con zona (ej. 2026-12-19T20:30:00+01:00). Usa la FECHA Y HORA AHORA del prompt para calcularla.',
+        },
+        inMinutes: { type: Type.NUMBER, description: 'Alternativa a dueAt: dentro de cuántos minutos.' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'set_timer',
+    description: 'Pone un temporizador en la pantalla ("pon un temporizador de 10 minutos para la pasta"). Al acabar, SOCIO avisa.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        seconds: { type: Type.NUMBER, description: 'Duración en segundos (de 5 a 86400).' },
+        label: { type: Type.STRING, description: 'Para qué es, muy corto ("la pasta").' },
+      },
+      required: ['seconds'],
+    },
+  },
+  {
     name: 'propose_custom_behavior',
     description:
       'Propone una nueva animación declarativa y objeto SVG 2D geométrico plano (solo negro/blanco/#FF7900, fondo transparente, sin scripts ni filtros) cuando piden una acción nueva aún no registrada.',
@@ -274,9 +313,50 @@ export async function runToolCall(
     seriousMode?: boolean;
     characterAction?: DispatchedCharacterAction;
     libraryUpdated?: boolean;
+    timer?: { seconds: number; label: string };
+    reminder?: { text: string; dueAt: string; forMemberName: string | null };
   },
   turnExecutionId?: string
 ): Promise<Record<string, unknown>> {
+  if (name === 'set_timer') {
+    const seconds = Math.round(Number(args.seconds));
+    if (!Number.isFinite(seconds) || seconds < 5 || seconds > 86_400) {
+      return { ok: false, reason: 'Duración fuera de rango (5 s a 24 h).' };
+    }
+    const label = String(args.label || '').trim().slice(0, 40);
+    uiStateOut.timer = { seconds, label };
+    return { ok: true, seconds, label };
+  }
+
+  if (name === 'create_reminder') {
+    const text = String(args.text || '').trim();
+    if (!text) return { ok: false, reason: 'Falta qué hay que recordar.' };
+    const due = resolveDueAt({ dueAt: args.dueAt, inMinutes: args.inMinutes });
+    if (!due) return { ok: false, reason: 'No entiendo la fecha. Pregunta cuándo exactamente.' };
+    const forRaw = String(args.forMember || '').trim();
+    const isGroup = /^(grupo|todos|peña|el grupo)$/i.test(forRaw);
+    const target = isGroup ? null : forRaw ? resolveMemberByName(db.listMembers(), forRaw) : db.getMember(memberId);
+    if (forRaw && !isGroup && !target) {
+      return { ok: false, reason: `No conozco a ningún colega llamado ${forRaw}.` };
+    }
+    try {
+      const saved = await createReminder(db, {
+        text,
+        forMemberId: target?.id ?? null,
+        createdByMemberId: memberId,
+        dueAt: due,
+      });
+      uiStateOut.reminder = { text: saved.text, dueAt: saved.dueAt, forMemberName: target?.displayName ?? null };
+      return {
+        ok: true,
+        dueAtMadrid: due.toLocaleString('es-ES', { timeZone: 'Europe/Madrid', dateStyle: 'full', timeStyle: 'short' }),
+        forMember: target?.displayName ?? 'todo el grupo',
+      };
+    } catch (err) {
+      return { ok: false, reason: (err as Error).message };
+    }
+  }
+
   if (name === 'set_face_state') {
     if (args.expression) uiStateOut.expression = String(args.expression) as SocioExpression;
     if (args.endReaction) uiStateOut.endReaction = String(args.endReaction) as SocioExpression;
@@ -524,7 +604,16 @@ export async function generateSocioTextTurn(params: {
   deadlineMs?: number;
   aiClient?: Pick<GoogleGenAI, 'models'>;
   sleepFn?: (ms: number) => Promise<void>;
+  /** Foto que el colega le enseña a SOCIO (base64 sin cabecera). */
+  image?: { base64: string; mimeType: string } | null;
+  /** Contexto extra para el prompt (p. ej. lo último del chat global). */
+  extraContext?: string | null;
+  /** Pensamientos [[…]] activados (por defecto sí). */
+  allowThoughts?: boolean;
+  /** false = no guarda el turno en el historial (chat global, que ya tiene su tabla). */
+  persist?: boolean;
 }) {
+  const persist = params.persist !== false;
   const turnOrigin = params.origin || 'text';
   const ai = params.aiClient ?? getGeminiClient();
   const personality = params.db.getPersonalityConfig();
@@ -533,15 +622,16 @@ export async function generateSocioTextTurn(params: {
   const allMembers = params.db.listMembers();
 
   const convId = params.db.getOrCreateConversation(params.memberId, params.scope);
-  params.db.addMessage({
+  if (persist) params.db.addMessage({
     conversationId: convId,
     memberId: params.memberId,
     deviceId: params.deviceId,
     sender: 'user',
-    text: params.userText,
+    text: params.image ? `📷 ${params.userText}` : params.userText,
   });
 
   const queryEmbedding = await generateEmbedding(params.userText);
+  const pendingReminders = await remindersForPrompt(params.db, params.memberId);
   const retrievedMemories = params.db.searchMemoriesSemantic({
     requestingMemberId: params.memberId,
     queryText: params.userText,
@@ -567,12 +657,27 @@ export async function generateSocioTextTurn(params: {
     channel: 'web',
     moodLine: describeMoodForPrompt(mood),
     turnHint: turnIntent.promptHint,
+    allowThoughts: params.allowThoughts !== false,
+    extraBlocks: [
+      describeFriendshipForPrompt(activeMember),
+      describeOpinionForPrompt(params.db, activeMember),
+      pendingReminders ? sanitizeMemoryForPrompt(pendingReminders) : null,
+      params.image
+        ? 'TE ESTÁN ENSEÑANDO UNA FOTO (va adjunta al último mensaje): opina de lo que ves como un colega canalla, con un detalle concreto de la imagen. Nunca te burles del físico de nadie de forma cruel.'
+        : null,
+      params.extraContext ? sanitizeMemoryForPrompt(params.extraContext) : null,
+    ],
   });
 
   const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = recent.map((m) => ({
     role: m.sender === 'user' ? 'user' : 'model',
     parts: [{ text: m.text }],
   }));
+  if (!persist) contents.push({ role: 'user', parts: [{ text: params.userText }] });
+  if (params.image?.base64) {
+    const lastUser = [...contents].reverse().find((c) => c.role === 'user');
+    if (lastUser) lastUser.parts.push({ inlineData: { mimeType: params.image.mimeType || 'image/jpeg', data: params.image.base64 } });
+  }
 
   syncCommandEngineFromDb(params.db);
 
@@ -585,6 +690,8 @@ export async function generateSocioTextTurn(params: {
     seriousMode?: boolean;
     characterAction?: DispatchedCharacterAction;
     libraryUpdated?: boolean;
+    timer?: { seconds: number; label: string };
+    reminder?: { text: string; dueAt: string; forMemberName: string | null };
   } = {};
   const startMs = Date.now();
 
@@ -686,7 +793,8 @@ export async function generateSocioTextTurn(params: {
     }
   }
 
-  const replyText = (response.text || 'Macho, me he quedado pillado un segundo. Dime otra vez.').trim();
+  const split = extractInnerThought(response.text || '');
+  const replyText = (split.spoken || 'Macho, me he quedado pillado un segundo. Dime otra vez.').trim();
 
   // Intelligent contextual fallback if Gemini didn't explicitly invoke set_face_state
   const lowerReply = replyText.toLowerCase();
@@ -730,16 +838,28 @@ export async function generateSocioTextTurn(params: {
   const finalRegister = uiStateOut.register || (isSeriousContext ? 'serio' : register);
   const seriousMode = Boolean(uiStateOut.seriousMode || isSeriousContext);
 
-  const savedMsg = params.db.addMessage({
-    conversationId: convId,
-    memberId: params.memberId,
-    deviceId: params.deviceId,
-    sender: 'socio',
-    text: replyText,
-    expression: finalExpression,
-    register: finalRegister,
-    audioPlayed: false,
-  });
+  const savedMsg: ChatMessageItem = persist
+    ? params.db.addMessage({
+        conversationId: convId,
+        memberId: params.memberId,
+        deviceId: params.deviceId,
+        sender: 'socio',
+        text: replyText,
+        expression: finalExpression,
+        register: finalRegister,
+        audioPlayed: false,
+      })
+    : {
+        id: `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        conversationId: convId,
+        memberId: params.memberId,
+        sender: 'socio',
+        text: replyText,
+        expression: finalExpression,
+        register: finalRegister,
+        audioPlayed: false,
+        createdAt: new Date().toISOString(),
+      };
 
   return {
     message: savedMsg,
@@ -751,6 +871,16 @@ export async function generateSocioTextTurn(params: {
     register: finalRegister,
     characterAction: seriousMode ? null : (uiStateOut.characterAction ?? null),
     libraryUpdated: Boolean(uiStateOut.libraryUpdated),
+    // Extras opcionales: pensamiento [[…]], temporizador y recordatorio creado.
+    ...({
+      thought: seriousMode ? null : split.thought,
+      timer: uiStateOut.timer ?? null,
+      reminder: uiStateOut.reminder ?? null,
+    } as Partial<{
+      thought: string | null;
+      timer: { seconds: number; label: string } | null;
+      reminder: { text: string; dueAt: string; forMemberName: string | null } | null;
+    }>),
     // Campos opcionales (personalidad v3): la UI y la ESP32 pueden usarlos si existen.
     ...({ intent: turnIntent.intent, mood: mood.label, idleExpression: mood.idleExpression } as Partial<{
       intent: SocioIntent;

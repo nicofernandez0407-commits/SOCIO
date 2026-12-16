@@ -33,6 +33,9 @@ export interface FaceCanvasOptions {
   /** 0..1 heart eyes (in love) and 0..1 extra heartbeat scale */
   heartEyes?: number;
   heartBeat?: number;
+  /** 0..1 spiral eyes (dizzy) and seconds for the spin */
+  spiralEyes?: number;
+  time?: number;
 }
 
 function heart(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number): void {
@@ -109,6 +112,36 @@ export function drawFaceToCanvas(
   ctx.lineCap = 'round';
   ctx.stroke(mouthPath);
   ctx.restore();
+
+  const spiral = Math.max(0, Math.min(1, opts.spiralEyes ?? 0));
+  if (spiral > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = spiral;
+    for (const [cx, dir] of [
+      [LEFT_EYE_CX, 1],
+      [RIGHT_EYE_CX, -1],
+    ] as const) {
+      ctx.fillStyle = '#000000';
+      ctx.beginPath();
+      ctx.arc(cx, EYE_CY, 50, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = white;
+      ctx.lineWidth = 9;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      const rot = dir * (opts.time ?? 0) * 7;
+      for (let i = 0; i <= 64; i++) {
+        const k = i / 64;
+        const a = rot + k * 3 * Math.PI * 2;
+        const x = cx + Math.cos(a) * k * 42;
+        const y = EYE_CY + Math.sin(a) * k * 42;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   const hearts = Math.max(0, Math.min(1, opts.heartEyes ?? 0));
   if (hearts > 0.01) {

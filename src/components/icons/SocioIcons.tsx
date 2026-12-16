@@ -26,7 +26,10 @@ export type SocioIconId =
   | 'stop'
   | 'reset'
   | 'sync'
-  | 'chat_group';
+  | 'chat_group'
+  | 'camera'
+  | 'pip'
+  | 'voice_id';
 
 export type SocioIconVariant = 'outline' | 'filled' | 'duotone';
 
@@ -255,6 +258,30 @@ export const SOCIO_ICON_CATALOG: SocioIconMeta[] = [
     variants: ['outline', 'filled', 'duotone'],
     sizes: [16, 20, 24, 32],
   },
+  {
+    id: 'camera',
+    name: 'Enséñale algo',
+    category: 'Conversación',
+    description: 'Hacer una foto para que SOCIO opine.',
+    variants: ['outline', 'filled', 'duotone'],
+    sizes: [16, 20, 24, 32],
+  },
+  {
+    id: 'pip',
+    name: 'Ventanita flotante',
+    category: 'Navegación',
+    description: 'Sacar a SOCIO a una ventana encima de todo.',
+    variants: ['outline', 'filled', 'duotone'],
+    sizes: [16, 20, 24, 32],
+  },
+  {
+    id: 'voice_id',
+    name: 'Huella de voz',
+    category: 'Administración',
+    description: 'Grabar tu voz para que SOCIO te reconozca en grupo.',
+    variants: ['outline', 'filled', 'duotone'],
+    sizes: [16, 20, 24, 32],
+  },
 ];
 
 interface SocioIconProps {
@@ -374,6 +401,26 @@ export const SocioIcon: React.FC<SocioIconProps> = ({
           <circle cx="12" cy="12" r="3" fill={duoFill} />
           <path d="M12 3.5V5.6M12 18.4V20.5M3.5 12H5.6M18.4 12H20.5M6 6L7.5 7.5M16.5 16.5L18 18M18 6L16.5 7.5M7.5 16.5L6 18" />
           <circle cx="12" cy="12" r="6.4" />
+        </>
+      )}
+
+      {name === 'camera' && (
+        <>
+          <path d="M4 8.5C4 7.4 4.9 6.5 6 6.5H8L9.5 4.5H14.5L16 6.5H18C19.1 6.5 20 7.4 20 8.5V17C20 18.1 19.1 19 18 19H6C4.9 19 4 18.1 4 17V8.5Z" fill={duoFill} />
+          <circle cx="12" cy="12.5" r="3.5" />
+        </>
+      )}
+
+      {name === 'pip' && (
+        <>
+          <rect x="3.5" y="5" width="17" height="14" rx="2" />
+          <rect x="11.5" y="11.5" width="7" height="5.5" rx="1.2" fill={isDuotone || isFilled ? duoFill : 'currentColor'} stroke="none" />
+        </>
+      )}
+
+      {name === 'voice_id' && (
+        <>
+          <path d="M4 12H5.5M8 8.5V15.5M11 6V18M14 9V15M17 7.5V16.5M20 12H18.5" />
         </>
       )}
 

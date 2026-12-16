@@ -9,6 +9,7 @@
 #include "socio_face.h"
 #include "socio_audio.h"
 #include "socio_ws.h"
+#include "socio_wakeword.h"
 
 static const char *TAG = "SOCIO_MAIN";
 static socio_runtime_t g_runtime;
@@ -58,6 +59,11 @@ void app_main(void) {
 
     // Start Wi-Fi STA + authenticated WebSocket bridge (no API keys stored on ESP32)
     socio_network_start(&g_runtime);
+
+    // Palabra de activación sin internet: despierta a SOCIO sin tocar la pantalla
+    if (audio_err == ESP_OK && socio_wakeword_start(&g_runtime) != ESP_OK) {
+        ESP_LOGW(TAG, "Palabra de activación no disponible; sigue funcionando al tocar la pantalla");
+    }
 
     xTaskCreatePinnedToCore(face_render_task, "socio_face", 6144, NULL, 4, NULL, 1);
     ESP_LOGI(TAG, "SOCIO Waveshare ESP32-S3-Touch-AMOLED-1.75C boot complete");
