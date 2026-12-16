@@ -51,3 +51,43 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── Animaciones de menús e interacciones ─────────────────────────── */
+@keyframes socio-item-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); filter: blur(2px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes socio-tab-in {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes socio-bubble-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+/* contenido de los cajones: entra escalonado */
+.drawer-stagger > * { animation: socio-item-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.drawer-stagger > *:nth-child(1) { animation-delay: 0.08s; }
+.drawer-stagger > *:nth-child(2) { animation-delay: 0.14s; }
+.drawer-stagger > *:nth-child(3) { animation-delay: 0.2s; }
+.drawer-stagger > *:nth-child(4) { animation-delay: 0.26s; }
+.drawer-stagger > *:nth-child(n + 5) { animation-delay: 0.32s; }
+/* cambio de pestaña */
+.socio-tab-swap > * { animation: socio-tab-in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.socio-tab-swap > *:nth-child(2) { animation-delay: 0.05s; }
+.socio-tab-swap > *:nth-child(n + 3) { animation-delay: 0.1s; }
+/* burbujas de mensajes */
+.socio-bubble-in { animation: socio-bubble-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+/* respuesta táctil al pulsar cualquier botón */
+button:not(:disabled) {
+  transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+  transition-duration: 160ms;
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+button:not(:disabled):active { transform: scale(0.94); }
+button:focus-visible { outline: 2px solid #FF7900; outline-offset: 2px; }
+/* iconos de la barra superior: pequeño salto al pasar y al pulsar */
+.socio-topbar button svg { transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.socio-topbar button:hover svg { transform: translateY(-1px) scale(1.14) rotate(-6deg); }
+.socio-topbar button:active svg { transform: scale(0.86); }

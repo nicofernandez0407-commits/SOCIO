@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { DrawerShell } from '../ui/DrawerShell.tsx';
 import type {
   MemberProfile,
   MemoryCategorySlug,
@@ -137,8 +138,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm">
-      <div className="flex h-full w-full max-w-lg flex-col border-l border-white/10 bg-[#0D0D0D] text-white">
+    <DrawerShell side="right" onClose={onClose} className="max-w-lg">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <div>
@@ -390,7 +390,6 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </DrawerShell>
   );
 };

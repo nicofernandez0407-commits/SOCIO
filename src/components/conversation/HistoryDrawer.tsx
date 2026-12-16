@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import type { ChatMessageItem, MemoryScope } from '../../../shared/types.ts';
+import type { ChatMessageItem, MemberProfile, MemoryScope } from '../../../shared/types.ts';
 import { SocioIcon } from '../icons/SocioIcons.tsx';
+import { DrawerShell } from '../ui/DrawerShell.tsx';
+import { ColleagueAvatar } from '../colegas/ColleagueAvatar.tsx';
 
 interface HistoryDrawerProps {
   open: boolean;
@@ -16,6 +18,10 @@ interface HistoryDrawerProps {
   hasMoreMessages?: boolean;
   loadingMoreMessages?: boolean;
   onLoadOlderMessages?: () => Promise<void>;
+  /** Colegas del grupo, para poner nombre e icono a cada mensaje */
+  members?: MemberProfile[];
+  /** Colega que está usando este dispositivo (null = modo grupo) */
+  activeMember?: MemberProfile | null;
 }
 
 export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
@@ -32,10 +38,15 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   hasMoreMessages = false,
   loadingMoreMessages = false,
   onLoadOlderMessages,
+  members = [],
+  activeMember = null,
 }) => {
   const [draft, setDraft] = useState('');
 
   if (!open) return null;
+
+  const authorOf = (m: ChatMessageItem): MemberProfile | null =>
+    (m.memberId ? members.find((x) => x.id === m.memberId) : null) ?? (m.memberId ? null : activeMember);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -46,8 +57,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-start bg-black/80 backdrop-blur-sm">
-      <div className="flex h-full w-full max-w-md flex-col border-r border-white/10 bg-[#0D0D0D] text-white">
+    <DrawerShell side="left" onClose={onClose} className="max-w-md">
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <div>
             <h2 className="font-display text-lg font-bold tracking-tight">Conversación</h2>
@@ -112,19 +122,29 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               Todavía no habéis soltado prenda por aquí. Toca la cara de SOCIO o escribe abajo.
             </div>
           ) : (
-            messages.map((m) => (
+            messages.map((m) => {
+              const author = m.sender === 'user' ? authorOf(m) : null;
+              return (
               <div
                 key={m.id}
-                className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                className={`socio-bubble-in rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                   m.sender === 'user'
                     ? 'ml-8 bg-[#1A1A1A] text-neutral-100'
                     : 'mr-8 bg-[#121212] border border-white/10 text-white'
                 }`}
               >
                 <div className="mb-1 flex items-center justify-between text-[11px] text-neutral-400">
-                  <span className={m.sender === 'socio' ? 'text-[#FF7900] font-semibold' : ''}>
-                    {m.sender === 'socio' ? 'SOCIO' : 'Colega'}
-                  </span>
+                  {m.sender === 'socio' ? (
+                    <span className="flex items-center gap-1.5 font-semibold text-[#FF7900]">
+                      <ColleagueAvatar kind="socio" size={20} />
+                      SOCIO
+                    </span>
+                  ) : (
+                    <span className="flex min-w-0 items-center gap-1.5 font-semibold text-neutral-200">
+                      {author ? <ColleagueAvatar member={author} size={20} /> : <ColleagueAvatar kind="group" size={20} />}
+                      <span className="truncate">{author ? author.displayName : 'El grupo'}</span>
+                    </span>
+                  )}
                   <div className="flex items-center gap-2">
                     {m.sender === 'socio' && onSpeakText && (
                       <button
@@ -146,7 +166,8 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                 </div>
                 <p className="whitespace-pre-wrap">{m.text}</p>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -170,7 +191,6 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
             </button>
           </form>
         )}
-      </div>
-    </div>
+    </DrawerShell>
   );
 };
