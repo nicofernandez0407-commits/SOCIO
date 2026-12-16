@@ -107,6 +107,32 @@ export class SocioDatabase {
     this.colleagueChat = new ColleagueChatStore(this.db, chatCloudClient);
   }
 
+  /**
+   * Errores que no se arreglan reintentando: la clave de Supabase no tiene permiso
+   * (anon/publishable key con RLS, clave inválida). Pasa en la vista previa de
+   * AI Studio cuando SUPABASE_KEY no es la service_role.
+   */
+  public static isSupabasePermissionError(message: string): boolean {
+    return /row-level security|permission denied|42501|invalid api key|jwt|unauthori[sz]ed|\b401\b|\b403\b/i.test(
+      message || ''
+    );
+  }
+
+  private cloudSyncDisabledReason: string | null = null;
+
+  /** Apaga la copia en Supabase y deja todo en SQLite local (una sola vez, con un aviso claro). */
+  private disableCloudSync(reason: string): void {
+    if (!this.supabase && this.cloudSyncDisabledReason) return;
+    this.supabase = null;
+    this.colleagueChat.disableCloud();
+    this.cloudSyncDisabledReason = reason;
+    this.db.prepare(`DELETE FROM sync_queue WHERE status IN ('pending','failed')`).run();
+    console.warn(
+      `SOCIO persistence: la clave de Supabase de este entorno no puede escribir (${reason}). ` +
+        'Sigo en modo local SQLite. Para usar Supabase pon SUPABASE_SERVICE_ROLE_KEY (no la anon key).'
+    );
+  }
+
   public getStorageMode(): 'supabase' | 'sqlite_local' {
     return this.supabase && this.supabase.isReady() ? 'supabase' : 'sqlite_local';
   }
@@ -198,6 +224,10 @@ export class SocioDatabase {
             `UPDATE sync_queue SET status = ?, attempts = ?, next_retry_at = ?, last_error = ?, updated_at = ? WHERE id = ?`
           )
           .run(nextStatus, nextAttempts, nextRetryAt, msg, failAt, id);
+        if (SocioDatabase.isSupabasePermissionError(msg)) {
+          this.disableCloudSync(`${tableName}: ${msg}`);
+          return syncedNow;
+        }
         this.supabase.setLastError(`${opName}: ${msg}`);
         console.warn(`[Supabase sync retry #${nextAttempts}] ${opName}:`, msg);
       }
@@ -302,6 +332,7 @@ export class SocioDatabase {
 
       const res = await this.supabase.fetchSnapshot();
       if (!res.ok || !res.snapshot) {
+        if (res.error && SocioDatabase.isSupabasePermissionError(res.error)) this.disableCloudSync(res.error);
         return { mode: 'sqlite_local', warning: res.error };
       }
 
@@ -309,9 +340,11 @@ export class SocioDatabase {
       this.hydrateFromSnapshot(res.snapshot, unsynced);
       return { mode: 'supabase' };
     } catch (err) {
+      const warning = (err as Error)?.message || String(err);
+      if (SocioDatabase.isSupabasePermissionError(warning)) this.disableCloudSync(warning);
       return {
         mode: 'sqlite_local',
-        warning: (err as Error)?.message || String(err),
+        warning,
       };
     }
   }

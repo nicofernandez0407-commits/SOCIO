@@ -26,7 +26,7 @@ import {
   MASTER_VOCAL_INSTRUCTION,
   REGISTER_STYLE_HINTS,
 } from '../personality/masterPrompt.ts';
-import { executeWithModelFallback } from './resilience.ts';
+import { allModelsCoolingDown, executeWithModelFallback, SocioGeminiUnavailableError } from './resilience.ts';
 import { extractInnerThought } from '../features/innerThoughts.ts';
 import { createReminder, remindersForPrompt, resolveDueAt, resolveMemberByName } from '../features/reminders.ts';
 import { describeFriendshipForPrompt } from '../features/friendship.ts';
@@ -1023,6 +1023,16 @@ export async function synthesizeSocioSpeech(params: {
     params.model === 'gemini-3.8-flash-lite-tts'
       ? 'gemini-3.8-flash-tts'
       : 'gemini-3.8-flash-lite-tts';
+
+  // Si los dos modelos de voz ya dijeron «cuota agotada», ni lo intentamos:
+  // el cliente hablará con la voz del navegador y nos ahorramos el 429.
+  if (!params.aiBetaClient && !params.aiAlphaClient && allModelsCoolingDown([params.model, alternateModel])) {
+    throw new SocioGeminiUnavailableError({
+      userMessage: 'La voz de Gemini no tiene cuota ahora mismo; hablo con la voz del navegador.',
+      attemptedModels: [],
+      httpStatus: 503,
+    });
+  }
 
   const synthesizeOnSingleModel = async (targetModel: string) => {
     let response;

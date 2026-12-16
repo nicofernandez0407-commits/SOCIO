@@ -894,7 +894,9 @@ export function createApiRouter(db: SocioDatabase, deps?: ApiRouterDeps) {
         voiceName: selectedVoice,
       });
     } catch (err) {
-      console.error('TTS error:', err);
+      // Cuota agotada o saturación: aviso corto (el cliente usa la voz del navegador).
+      if (err instanceof SocioGeminiUnavailableError) console.warn('TTS no disponible:', err.message);
+      else console.error('TTS error:', err);
       sendGeminiRouteError(res, err, 'Error al generar voz con Gemini TTS.');
     }
   });
